@@ -22,7 +22,7 @@ function App() {
   const [showChangePass, setShowChangePass] = useState(false);
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const BASE_URL = "https://nextalk-backend-34bc.onrender.com";
+  const BASE_URL = process.env.REACT_APP_API_URL;
   const btnStyle = {
     width: "100%",
     padding: "10px",
