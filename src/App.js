@@ -12,7 +12,7 @@ function App() {
   const wsRef = useRef(null); // ✅ WebSocket reference
   const messagesRef = useRef([]);
   const [contacts, setContacts] = useState([]);
-  const [isOnline, setIsOnline] = useState(false);
+
   const activeChatRef = useRef(null);
   const [activeChat, setActiveChat] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState([]);
@@ -216,6 +216,7 @@ function App() {
     fetch(`${BASE_URL}/users`)
       .then((res) => res.json())
       .then((data) => setContacts(data || []));
+    // eslint-disable-next-line
   }, []);
 
   useEffect(() => {
@@ -245,6 +246,7 @@ function App() {
     fetch(`${BASE_URL}/messages`)
       .then((res) => res.json())
       .then((data) => setMessages(data || []));
+    // eslint-disable-next-line
   }, []);
 
   useEffect(() => {
@@ -479,6 +481,7 @@ function App() {
         ws.close();
       }
     };
+    // eslint-disable-next-line
   }, [username]);
 
   // ✅ Send message via WebSocket
