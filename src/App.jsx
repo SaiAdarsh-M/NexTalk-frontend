@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { api, responseError, socketURL } from "./api";
 import { useMemo } from "react";
+import SecurityPanel from "./SecurityPanel.jsx";
 
 function App() {
   const [messages, setMessages] = useState([]);
@@ -27,6 +28,25 @@ function App() {
   const [showDeleteAccount, setShowDeleteAccount] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
   const [authError, setAuthError] = useState("");
+  const [otp, setOtp] = useState("");
+  const [profile, setProfile] = useState({});
+  const [showSecurity, setShowSecurity] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [recoveryPassword, setRecoveryPassword] = useState("");
+  const [email, setEmail] = useState("");
+  const [emailAvailable, setEmailAvailable] = useState(false);
+  useEffect(()=>{
+    const abort=new AbortController();
+    api("/auth/config",{signal:abort.signal}).then(async res=>{if(res.ok && !abort.signal.aborted)setEmailAvailable(Boolean((await res.json()).emailAvailable));}).catch(()=>{});
+    return ()=>abort.abort();
+  },[]);
+  const [emailLink, setEmailLink] = useState(()=>{
+    const fragment=new URLSearchParams(window.location.hash.slice(1));
+    for(const kind of ["verify-email","reset-email"]){const token=fragment.get(kind);if(token && /^[a-f0-9]{64}$/.test(token))return {kind,token};}
+    return null;
+  });
+  useEffect(()=>{if(emailLink)window.history.replaceState(null,"",window.location.pathname+window.location.search);},[emailLink]);
   const generation = useRef(0);
   const authChannel = useRef(null);
   const btnStyle = {
@@ -50,6 +70,8 @@ function App() {
       wsRef.current = null;
     }
     setIsLoggedIn(false);
+    setOtp(""); setProfile({}); setShowSecurity(false); setRecovering(false);
+    setRecoveryCode(""); setRecoveryPassword(""); setEmail(""); setEmailLink(null);
     setUsername("");
     setPassword("");
     setOldPassword("");
@@ -85,7 +107,7 @@ function App() {
     setAuthBusy(true);
     setAuthError("");
     try {
-      const res = await api("/login", { body: { username, password } });
+      const res = await api("/login", { body: { username, password, ...(otp ? { otp } : {}) } });
       if (!res.ok) {
         setAuthError(await responseError(res, "Login failed"));
         return;
@@ -98,12 +120,14 @@ function App() {
       }
       const user = await me.json();
       setUsername(user.username);
+      setProfile(user);
       setIsLoggedIn(true);
       notifySessionChange();
     } catch {
       setAuthError("Unable to reach the server. Please try again.");
     } finally {
       setPassword("");
+      setOtp("");
       setAuthBusy(false);
     }
   };
@@ -113,12 +137,13 @@ function App() {
     setAuthBusy(true);
     setAuthError("");
     try {
-      const res = await api("/register", { body: { username, password } });
+      const res = await api("/register", { body: { username, password, ...(email ? { email } : {}) } });
       if (!res.ok) {
         setAuthError(await responseError(res, "Registration failed"));
         return;
       }
-      alert("Registered! Now login.");
+      const registration = await res.text();
+      alert(registration.includes("Verification required") ? "Check your inbox for a verification link. If needed, resend verification using your username, password and email." : "Registered! Now login.");
     } catch {
       setAuthError("Unable to reach the server. Please try again.");
     } finally {
@@ -147,7 +172,7 @@ function App() {
     if (!window.confirm("Permanently delete your account and messages?")) return;
     setAuthBusy(true);
     try {
-      const res = await api("/deleteAccount", { body: { password: deletePassword } });
+      const res = await api("/deleteAccount", { body: { password: deletePassword, ...(otp ? { otp } : {}) } });
       if (res.status === 401) { clearSession(); return; }
       if (!res.ok) { alert(await responseError(res, "Account deletion failed")); return; }
       clearSession();
@@ -155,7 +180,7 @@ function App() {
     } catch {
       alert("Unable to reach the server. Check your connection.");
     } finally {
-      setDeletePassword("");
+      setDeletePassword(""); setOtp("");
       setAuthBusy(false);
     }
   };
@@ -167,7 +192,7 @@ function App() {
     }
     setAuthBusy(true);
     try {
-      const res = await api("/changePassword", { body: { oldPassword, newPassword } });
+      const res = await api("/changePassword", { body: { oldPassword, newPassword, ...(otp ? { otp } : {}) } });
       if (res.status === 401) { clearSession(); return; }
       if (!res.ok) { alert(await responseError(res, "Password change failed")); return; }
       clearSession();
@@ -177,9 +202,43 @@ function App() {
       alert("Unable to reach the server. Check your connection.");
     } finally {
       setOldPassword("");
-      setNewPassword("");
+      setNewPassword(""); setOtp("");
       setAuthBusy(false);
     }
+  };
+
+  const handleRecovery = async () => {
+    if (authBusy) return;
+    setAuthBusy(true); setAuthError("");
+    try {
+      const res = await api("/recovery/reset", {body:{username,recoveryCode:recoveryCode.trim(),newPassword:recoveryPassword}});
+      if(!res.ok) {setAuthError(await responseError(res,"Recovery failed"));return;}
+      clearSession(); notifySessionChange(); alert("Password reset. Sign in and create a new recovery code; re-enable MFA if needed.");
+    } catch {setAuthError("Unable to reach the server. Please try again.");}
+    finally {setRecoveryCode("");setRecoveryPassword("");setAuthBusy(false);}
+  };
+
+  const handleEmailRequest = async (kind) => {
+    if(authBusy)return;
+    setAuthBusy(true);setAuthError("");
+    try {
+      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email}}) : await api("/email/reset/request",{body:{username}});
+      if(!res.ok){setAuthError(await responseError(res,"Email request failed"));return;}
+      alert(kind==="resend" ? "Verification requested. Check your inbox." : "If your account has a verified email, a reset link will be sent.");
+    } catch {setAuthError("Unable to reach the server. Try again.");}
+    finally {setPassword("");setAuthBusy(false);}
+  };
+  const handleEmailLink = async () => {
+    if(authBusy || !emailLink)return;
+    setAuthBusy(true);setAuthError("");
+    try {
+      const verify=emailLink.kind==="verify-email";
+      const res=await api(verify?"/email/verify":"/email/reset/confirm",{body:{token:emailLink.token,...(!verify?{newPassword:recoveryPassword}:{})}});
+      if(!res.ok){setAuthError(await responseError(res,"Link could not be used"));return;}
+      if(!verify){clearSession();notifySessionChange();}else if(isLoggedIn){const me=await api("/me");if(me.ok)setProfile(await me.json());}
+      setEmailLink(null);alert(verify?"Email verified. You can sign in.":"Password reset. Sign in with your new password and authenticator code if enabled.");
+    } catch {setAuthError("Unable to reach the server. Try again.");}
+    finally {setRecoveryPassword("");setAuthBusy(false);}
   };
 
   const safeMessages = useMemo(() => {
@@ -249,6 +308,7 @@ function App() {
         const user = await res.json();
         if (!abort.signal.aborted) {
           setUsername(user.username);
+          setProfile(user);
           setIsLoggedIn(true);
         }
       }
@@ -563,6 +623,13 @@ function App() {
     setText("");
   };
   if (authLoading) return <div role="status">Checking session…</div>;
+  if(emailLink) return <div style={{minHeight:"100vh",display:"grid",placeItems:"center",background:"#0f172a",color:"white"}}>
+    <div style={{padding:20,width:"min(340px,90vw)"}}><h2>{emailLink.kind==="verify-email"?"Verify your email":"Reset your password"}</h2>
+    {emailLink.kind==="reset-email" && <input type="password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)} />}
+    {authError && <p role="alert">{authError}</p>}
+    <button disabled={authBusy || (emailLink.kind==="reset-email" && recoveryPassword.length<12)} onClick={handleEmailLink}>{emailLink.kind==="verify-email"?"Verify email":"Reset password"}</button>
+    <button disabled={authBusy} onClick={()=>{setEmailLink(null);setRecoveryPassword("");setAuthError("");}}>Cancel</button></div>
+  </div>;
   if (!isLoggedIn) {
     return (
       <div
@@ -577,7 +644,7 @@ function App() {
           gap: "10px",
         }}
       >
-        <h2>Login</h2>
+        <h2>{recovering ? "Recover account" : "Login"}</h2>
 
         <input
           placeholder="Username"
@@ -587,18 +654,22 @@ function App() {
           style={{ padding: "10px", borderRadius: "6px" }}
         />
 
-        <input
-          type="password"
-          placeholder="Password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          style={{ padding: "10px", borderRadius: "6px" }}
-        />
-
+        {recovering ? <>
+          <input type="password" aria-label="Recovery code" placeholder="Recovery code" autoComplete="off" value={recoveryCode} onChange={e=>setRecoveryCode(e.target.value)} />
+          <input type="password" aria-label="Recovery new password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)} />
+          <p>Your saved one-time recovery code resets the password and disables MFA.</p>
+          <button disabled={authBusy || recoveryPassword.length<12 || !recoveryCode} onClick={handleRecovery}>Reset password</button>
+          {emailAvailable && <button disabled={authBusy || !username} onClick={()=>handleEmailRequest("reset")}>Send email reset link</button>}
+        </> : <>
+          <input type="password" placeholder="Password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} style={{padding:"10px",borderRadius:"6px"}} />
+          <input inputMode="numeric" placeholder="Authenticator code (if enabled)" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} style={{padding:"10px",borderRadius:"6px"}} />
+          <button disabled={authBusy} onClick={handleLogin}>Login</button>
+          {emailAvailable && <input type="email" placeholder="Email for registration" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} style={{padding:"10px",borderRadius:"6px"}} />}
+          <button disabled={authBusy} onClick={handleRegister}>Register</button>
+          {emailAvailable && <button disabled={authBusy || !username || !password || !email} onClick={()=>handleEmailRequest("resend")}>Resend email verification</button>}
+        </>}
         {authError && <div role="alert">{authError}</div>}
-        <button disabled={authBusy} onClick={handleLogin}>Login</button>
-        <button disabled={authBusy} onClick={handleRegister}>Register</button>
+        <button disabled={authBusy} onClick={()=>{setRecovering(!recovering);setAuthError("");setPassword("");setOtp("");setRecoveryCode("");setRecoveryPassword("");}}>{recovering ? "Back to login" : "Forgot password?"}</button>
       </div>
     );
   }
@@ -1085,6 +1156,7 @@ function App() {
                 Change Password
               </button>
 
+              <button style={btnStyle} onClick={()=>{setShowSettings(false);setShowSecurity(true);}}>Account security</button>
               <button
                 style={{ ...btnStyle, background: "#dc2626" }}
                 onMouseEnter={(e) => {
@@ -1102,6 +1174,7 @@ function App() {
             </div>
           </>
         )}
+        {showSecurity && <SecurityPanel profile={profile} onProfile={setProfile} onClose={()=>setShowSecurity(false)} onReauth={()=>{clearSession();notifySessionChange();alert("Security settings updated. Sign in again using a fresh authenticator code if enabled.");}} />}
         {showChangePass && (
           <>
             {/* 🔹 Overlay */}
@@ -1166,6 +1239,7 @@ function App() {
                 }}
               />
 
+              {profile.mfaEnabled && <input aria-label="Password change authenticator code" placeholder="6-digit authenticator code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} />}
               <button style={btnStyle} disabled={authBusy} onClick={handleChangePassword}>
                 Update Password
               </button>
@@ -1182,6 +1256,7 @@ function App() {
               <input type="password" autoComplete="current-password" aria-label="Current password"
                 value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)}
                 style={{ width: "100%", padding: 8, marginBottom: 12 }} />
+              {profile.mfaEnabled && <input aria-label="Deletion authenticator code" placeholder="6-digit authenticator code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} />}
               <button style={{ ...btnStyle, background: "#dc2626" }} disabled={authBusy || !deletePassword}
                 onClick={handleDeleteAccount}>Delete my account</button>
               <button style={btnStyle} disabled={authBusy} onClick={() => {
