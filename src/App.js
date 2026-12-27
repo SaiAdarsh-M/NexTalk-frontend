@@ -1,4 +1,5 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
+import { api, responseError, socketURL } from "./api";
 import { useMemo } from "react";
 
 function App() {
@@ -10,7 +11,6 @@ function App() {
   const [menu, setMenu] = useState(null);
   const bottomRef = useRef(null);
   const wsRef = useRef(null); // ✅ WebSocket reference
-  const messagesRef = useRef([]);
   const [contacts, setContacts] = useState([]);
 
   const activeChatRef = useRef(null);
@@ -22,7 +22,13 @@ function App() {
   const [showChangePass, setShowChangePass] = useState(false);
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
-  const BASE_URL = process.env.REACT_APP_API_URL;
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const generation = useRef(0);
+  const authChannel = useRef(null);
   const btnStyle = {
     width: "100%",
     padding: "10px",
@@ -35,113 +41,144 @@ function App() {
     transition: "all 0.2s ease",
     fontSize: "14px",
   };
-  const handleLogin = async () => {
-    const res = await fetch(`${BASE_URL}/login`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        username,
-        password,
-      }),
-    });
+  // A server-confirmed session is the only source of authenticated identity.
+  const clearSession = useCallback(() => {
+    generation.current += 1;
+    if (wsRef.current) {
+      wsRef.current.onclose = null;
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setIsLoggedIn(false);
+    setUsername("");
+    setPassword("");
+    setOldPassword("");
+    setNewPassword("");
+    setDeletePassword("");
+    setOnlineUsers([]);
+    setContacts([]);
+    setMessages([]);
+    setActiveChat(null);
+    setDeletedUsers([]);
+    setText("");
+    setTypingUser("");
+    setShowSettings(false);
+    setShowChangePass(false);
+    setShowDeleteAccount(false);
+    setMenu(null);
+  }, []);
 
-    if (res.status === 200) {
-      localStorage.setItem("user", username);
+  // Notify other tabs when the browser-wide cookie changes. This message is only
+  // an invalidation signal, never authentication or a bearer credential.
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("nextalk-session");
+    authChannel.current = channel;
+    channel.onmessage = () => clearSession();
+    return () => { channel.close(); authChannel.current = null; };
+  }, [clearSession]);
+
+  const notifySessionChange = () => authChannel.current?.postMessage("changed");
+
+  const handleLogin = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const res = await api("/login", { body: { username, password } });
+      if (!res.ok) {
+        setAuthError(await responseError(res, "Login failed"));
+        return;
+      }
+      // Verify cookie acceptance before entering the app.
+      const me = await api("/me");
+      if (!me.ok) {
+        setAuthError("Session unavailable. Check cookie and deployment settings.");
+        return;
+      }
+      const user = await me.json();
+      setUsername(user.username);
       setIsLoggedIn(true);
-      setTimeout(() => {
-        if (wsRef.current && wsRef.current.readyState === 1) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: "join",
-              user: username,
-            }),
-          );
-        }
-      }, 300);
-    } else {
-      alert("Invalid username or password");
+      notifySessionChange();
+    } catch {
+      setAuthError("Unable to reach the server. Please try again.");
+    } finally {
+      setPassword("");
+      setAuthBusy(false);
     }
   };
 
   const handleRegister = async () => {
-    await fetch(`${BASE_URL}/register`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        username,
-        password,
-      }),
-    });
-
-    alert("Registered! Now login.");
-  };
-  const handleLogout = () => {
-    localStorage.removeItem("user");
-
-    setIsLoggedIn(false);
-    setUsername("");
-
-    setOnlineUsers([]); // 🔥 ADD THIS (VERY IMPORTANT)
-    setActiveChat(null); // optional but clean
-  };
-  const handleDeleteAccount = async () => {
-    if (!username) return;
-
-    const confirmDelete = window.confirm("Delete account permanently?");
-    if (!confirmDelete) return;
-
-    await fetch(`${BASE_URL}/deleteAccount`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        username,
-      }),
-    });
-
-    // 🔥 cleanup frontend
-    localStorage.removeItem("user");
-    setIsLoggedIn(false);
-    setUsername("");
-    setOnlineUsers([]);
-    setMessages([]);
-    setActiveChat(null);
-
-    // 🔥 close websocket
-    if (wsRef.current) {
-      wsRef.current.close();
+    if (authBusy) return;
+    setAuthBusy(true);
+    setAuthError("");
+    try {
+      const res = await api("/register", { body: { username, password } });
+      if (!res.ok) {
+        setAuthError(await responseError(res, "Registration failed"));
+        return;
+      }
+      alert("Registered! Now login.");
+    } catch {
+      setAuthError("Unable to reach the server. Please try again.");
+    } finally {
+      setPassword("");
+      setAuthBusy(false);
     }
   };
-  const handleChangePassword = async () => {
-    if (!oldPassword || !newPassword) {
-      alert("Fill all fields");
 
+  const handleLogout = async () => {
+    if (authBusy) return;
+    setAuthBusy(true);
+    try {
+      const res = await api("/logout", { body: {} });
+      if (!res.ok) throw new Error("Logout failed");
+      clearSession();
+      notifySessionChange();
+    } catch {
+      alert("Logout failed. Your session may still be active. Please retry.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!deletePassword || authBusy) return;
+    if (!window.confirm("Permanently delete your account and messages?")) return;
+    setAuthBusy(true);
+    try {
+      const res = await api("/deleteAccount", { body: { password: deletePassword } });
+      if (res.status === 401) { clearSession(); return; }
+      if (!res.ok) { alert(await responseError(res, "Account deletion failed")); return; }
+      clearSession();
+      notifySessionChange();
+    } catch {
+      alert("Unable to reach the server. Check your connection.");
+    } finally {
+      setDeletePassword("");
+      setAuthBusy(false);
+    }
+  };
+
+  const handleChangePassword = async () => {
+    if (!oldPassword || newPassword.length < 12 || authBusy) {
+      alert("Enter your current password and a new password with at least 12 characters.");
       return;
     }
-    const res = await fetch(`${BASE_URL}/changePassword`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        username,
-        oldPassword,
-        newPassword,
-      }),
-    });
-
-    if (res.status === 200) {
-      alert("Password updated successfully");
-      setShowChangePass(false);
+    setAuthBusy(true);
+    try {
+      const res = await api("/changePassword", { body: { oldPassword, newPassword } });
+      if (res.status === 401) { clearSession(); return; }
+      if (!res.ok) { alert(await responseError(res, "Password change failed")); return; }
+      clearSession();
+      notifySessionChange();
+      alert("Password updated. Please log in with your new password.");
+    } catch {
+      alert("Unable to reach the server. Check your connection.");
+    } finally {
       setOldPassword("");
       setNewPassword("");
-    } else {
-      alert("Wrong old password");
+      setAuthBusy(false);
     }
   };
 
@@ -204,20 +241,58 @@ function App() {
   };
 
   useEffect(() => {
-    const savedUser = localStorage.getItem("user");
-
-    if (savedUser) {
-      setUsername(savedUser);
-      setIsLoggedIn(true);
-    }
+    const abort = new AbortController();
+    // Remove state left by older releases; do not use it as proof of login.
+    try { localStorage.removeItem("user"); } catch { /* storage may be unavailable */ }
+    api("/me", { signal: abort.signal }).then(async (res) => {
+      if (res.ok) {
+        const user = await res.json();
+        if (!abort.signal.aborted) {
+          setUsername(user.username);
+          setIsLoggedIn(true);
+        }
+      }
+    }).catch(() => {
+      if (!abort.signal.aborted) setAuthError("Unable to verify session. Please log in.");
+    }).finally(() => {
+      if (!abort.signal.aborted) setAuthLoading(false);
+    });
+    return () => abort.abort();
   }, []);
 
   useEffect(() => {
-    fetch(`${BASE_URL}/users`)
-      .then((res) => res.json())
-      .then((data) => setContacts(data || []));
-    // eslint-disable-next-line
-  }, []);
+    if (!isLoggedIn) return;
+    const abort = new AbortController();
+    const current = generation.current;
+    const load = async (path, setter) => {
+      try {
+        const res = await api(path, { signal: abort.signal });
+        if (abort.signal.aborted || current !== generation.current) return;
+        if (res.status === 401) { clearSession(); return; }
+        if (!res.ok) return;
+        const values = await res.json();
+        if (!abort.signal.aborted && current === generation.current && Array.isArray(values)) {
+          setter(values);
+        }
+      } catch { /* retries on reconnect / next login */ }
+    };
+    load("/users", setContacts);
+    load("/messages", setMessages);
+    const validate = async () => {
+      try {
+        const res = await api("/me", { signal: abort.signal });
+        const invalid = res.status === 401 || (res.ok && (await res.json()).username !== username);
+        if (!abort.signal.aborted && current === generation.current && invalid) clearSession();
+      } catch { /* connection failure is not proof of logout */ }
+    };
+    const interval = setInterval(validate, 30000);
+    window.addEventListener("focus", validate);
+    return () => {
+      abort.abort();
+      clearInterval(interval);
+      window.removeEventListener("focus", validate);
+    };
+  }, [isLoggedIn, username, clearSession]);
 
   useEffect(() => {
     setTypingUser(""); // 🔥 RESET WHEN CHAT CHANGES
@@ -233,21 +308,10 @@ function App() {
     return () => window.removeEventListener("click", closeMenu);
   }, []);
 
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
   // ✅ Auto scroll
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    bottomRef.current?.scrollIntoView?.({ behavior: "smooth" });
   }, [messages]);
-
-  // ✅ Load old messages from DB (only once)
-  useEffect(() => {
-    fetch(`${BASE_URL}/messages`)
-      .then((res) => res.json())
-      .then((data) => setMessages(data || []));
-    // eslint-disable-next-line
-  }, []);
 
   useEffect(() => {
     const close = () => setShowSettings(false);
@@ -259,7 +323,7 @@ function App() {
     return () => window.removeEventListener("click", close);
   }, [showSettings]);
   useEffect(() => {
-    if (!activeChat || !wsRef.current || wsRef.current.readyState !== 1) return;
+    if (!isLoggedIn || !activeChat || !wsRef.current || wsRef.current.readyState !== 1) return;
 
     const unseen = messages.filter(
       (msg) =>
@@ -276,8 +340,6 @@ function App() {
         JSON.stringify({
           type: "seen",
           id: msg.id,
-          sender: username,
-          receiver: activeChat,
         }),
       );
     });
@@ -288,205 +350,201 @@ function App() {
           : msg,
       ),
     );
-  }, [activeChat, messages, username]);
+  }, [activeChat, messages, username, isLoggedIn]);
 
-  // ✅ WebSocket connection
+  // Cookies accompany the browser's WebSocket upgrade. No claimed identity or token
+  // is placed in the URL, subprotocol, or message payload.
   useEffect(() => {
-    if (!username) return;
+    if (!isLoggedIn || !username) return;
+    let stopped = false;
+    let ws;
+    let retry;
+    let attempts = 0;
+    const current = generation.current;
+    const connect = () => {
+      if (stopped || current !== generation.current) return;
+      ws = new WebSocket(socketURL());
+      wsRef.current = ws;
+      ws.onopen = () => { attempts = 0; };
+      ws.onmessage = (event) => {
+        if (stopped || current !== generation.current) return;
+        let data;
+        try { data = JSON.parse(event.data); } catch { return; }
+        if (data.type === "error") { alert(data.error || "Request rejected"); return; }
 
-    const WS_URL = BASE_URL.startsWith("https")
-      ? BASE_URL.replace("https", "wss")
-      : BASE_URL.replace("http", "ws");
-
-    const ws = new WebSocket(`${WS_URL}/ws`);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      console.log("✅ WebSocket Connected");
-
-      // ✅ SEND JOIN (ONLY HERE)
-      ws.send(
-        JSON.stringify({
-          type: "join",
-          user: username,
-        }),
-      );
-    };
-
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-
-      console.log("📩 Received:", data);
-
-      if (data.type === "online_list") {
-        setOnlineUsers(data.users.map((u) => u.toLowerCase()));
-        return;
-      }
-
-      // 🔥 ONLINE
-      if (data.type === "online") {
-        setOnlineUsers((prev) => [
-          ...new Set([...prev, data.user?.toLowerCase()]),
-        ]);
-        return;
-      }
-
-      // 🔥 OFFLINE
-      if (data.type === "offline") {
-        setOnlineUsers((prev) =>
-          prev.filter((u) => u !== data.user?.toLowerCase()),
-        );
-        return;
-      }
-
-      // ✅ SEEN ALL
-      if (data.type === "seen_all") {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.sender === username ? { ...msg, status: "seen" } : msg,
-          ),
-        );
-        return;
-      }
-
-      // ✅ SINGLE SEEN
-      if (data.type === "seen") {
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === data.id ? { ...msg, status: "seen" } : msg,
-          ),
-        );
-        return;
-      }
-
-      // ✅ TYPING
-      if (data.type === "typing") {
-        const sender = data.sender?.trim().toLowerCase();
-        const active = activeChatRef.current?.trim().toLowerCase();
-        const user = username?.trim().toLowerCase();
-
-        if (sender && active && sender !== user && sender === active) {
-          setTypingUser(data.sender);
-
-          clearTimeout(window.typingTimeout);
-
-          window.typingTimeout = setTimeout(() => {
-            setTypingUser("");
-          }, 700);
+        if (data.type === "online_list") {
+          setOnlineUsers(Array.isArray(data.users) ? data.users : []);
+          return;
         }
-        return;
-      }
 
-      // ✅ MESSAGE
-      if (data.type === "message") {
-        setMessages((prev) => {
-          const safePrev = Array.isArray(prev) ? prev : [];
+        // 🔥 ONLINE
+        if (data.type === "online") {
+          setOnlineUsers((prev) => [
+            ...new Set([...prev, data.user]),
+          ]);
+          return;
+        }
 
-          const exists = safePrev.find((msg) => msg.id === data.id);
+        // 🔥 OFFLINE
+        if (data.type === "offline") {
+          setOnlineUsers((prev) =>
+            prev.filter((u) => u !== data.user),
+          );
+          return;
+        }
 
-          if (exists) {
-            if (exists.status === data.status) return prev;
+        // ✅ SEEN ALL
+        if (data.type === "seen_all") {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.sender === data.receiver && msg.receiver === data.sender
+                ? { ...msg, status: "seen" } : msg,
+            ),
+          );
+          return;
+        }
 
-            return safePrev.map((msg) =>
-              msg.id === data.id ? { ...msg, status: data.status } : msg,
+        // ✅ SINGLE SEEN
+        if (data.type === "seen") {
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === data.id ? { ...msg, status: "seen" } : msg,
+            ),
+          );
+          return;
+        }
+
+        // ✅ TYPING
+        if (data.type === "typing") {
+          const sender = data.sender;
+          const active = activeChatRef.current;
+          const user = username;
+
+          if (sender && active && sender !== user && sender === active) {
+            setTypingUser(data.sender);
+
+            clearTimeout(window.typingTimeout);
+
+            window.typingTimeout = setTimeout(() => {
+              setTypingUser("");
+            }, 700);
+          }
+          return;
+        }
+
+        // ✅ MESSAGE
+        if (data.type === "message") {
+          setMessages((prev) => {
+            const safePrev = Array.isArray(prev) ? prev : [];
+
+            const exists = safePrev.find((msg) => msg.id === data.id);
+
+            if (exists) {
+              if (exists.status === data.status) return prev;
+
+              return safePrev.map((msg) =>
+                msg.id === data.id ? { ...msg, status: data.status } : msg,
+              );
+            }
+
+            return [...safePrev, data];
+          });
+
+          // Mark as seen only when the conversation is actually open.
+          if (
+            data.sender !== username && data.sender === activeChatRef.current &&
+            data.receiver === username && data.status === "delivered" &&
+            wsRef.current?.readyState === WebSocket.OPEN
+          ) {
+            wsRef.current.send(
+              JSON.stringify({
+                type: "seen",
+                id: data.id,
+              }),
             );
           }
 
-          return [...safePrev, data];
-        });
+          return;
+        }
 
-        // ✅ SEND SEEN BACK
-        if (
-          data.sender !== username &&
-          data.status === "delivered" &&
-          wsRef.current?.readyState === WebSocket.OPEN
-        ) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: "seen",
-              id: data.id,
-              sender: username,
-              receiver: data.sender,
-            }),
+        // ✅ DELETE FOR ALL
+        if (data.type === "delete") {
+          if (!data.id) return;
+
+          setMessages((prev) =>
+            prev.map((msg) =>
+              msg.id === data.id
+                ? {
+                    ...msg,
+                    text: "This message was deleted",
+                    content: "This message was deleted",
+                    deleted: true,
+                  }
+                : msg,
+            ),
           );
+          return;
         }
 
-        return;
-      }
-
-      // ✅ DELETE FOR ALL
-      if (data.type === "delete") {
-        if (!data.id) return;
-
-        setMessages((prev) =>
-          prev.map((msg) =>
-            msg.id === data.id
-              ? {
-                  ...msg,
-                  text: "This message was deleted",
-                  content: "This message was deleted",
-                  deleted: true,
-                }
-              : msg,
-          ),
-        );
-        return;
-      }
-
-      // ✅ DELETE FOR ME
-      if (data.type === "delete_for_me") {
-        if (data.user === username) {
-          setMessages((prev) => prev.filter((msg) => msg.id !== data.id));
+        // ✅ DELETE FOR ME
+        if (data.type === "delete_for_me") {
+          if (data.user === username) {
+            setMessages((prev) => prev.filter((msg) => msg.id !== data.id));
+          }
+          return;
         }
-        return;
-      }
 
-      // ✅ NEW USER
-      if (data.type === "new_user") {
-        if (!data.user) return;
+        // ✅ NEW USER
+        if (data.type === "new_user") {
+          if (!data.user) return;
 
-        setContacts((prev) => {
-          if (prev.includes(data.user)) return prev;
-          return [...prev, data.user];
-        });
-        return;
-      }
-      if (data.type === "user_deleted") {
-        const deletedUser = data.username;
-        setDeletedUsers((prev) => [...prev, data.username]);
-
-        // remove from user list
-        setOnlineUsers((prev) =>
-          prev.map((u) => (u === deletedUser ? "Deleted Account" : u)),
-        );
-        // clear chat if currently open
-        if (activeChat === deletedUser) {
-          setMessages([]);
-          setActiveChat(null);
+          setContacts((prev) => {
+            if (prev.includes(data.user)) return prev;
+            return [...prev, data.user];
+          });
+          return;
         }
-      }
-    };
+        if (data.type === "user_deleted") {
+          const deletedUser = data.username;
+          setDeletedUsers((prev) => [...prev, data.username]);
 
-    ws.onerror = (err) => {
-      console.log("❌ WebSocket Error:", err);
-    };
+          // remove from user list
+          setOnlineUsers((prev) => prev.filter((u) => u !== deletedUser));
+          setContacts((prev) => prev.filter((u) => u !== deletedUser));
+          setMessages((prev) => prev.filter((m) => m.sender !== deletedUser && m.receiver !== deletedUser));
+          if (activeChatRef.current === deletedUser) setActiveChat(null);
+        }
+      };
 
-    ws.onclose = () => {
-      console.log("⚠️ WebSocket Closed");
+      ws.onerror = () => { /* onclose handles session verification */ };
+      ws.onclose = async () => {
+        if (stopped || current !== generation.current) return;
+        try {
+          const res = await api("/me");
+          if (stopped || current !== generation.current) return;
+          const invalid = res.status === 401 || (res.ok && (await res.json()).username !== username);
+          if (!stopped && current === generation.current && invalid) { clearSession(); return; }
+        } catch { /* temporary network failure */ }
+        if (!stopped && current === generation.current) {
+          retry = setTimeout(connect, Math.min(30000, 1000 * 2 ** Math.min(attempts++, 5)));
+        }
+      };
     };
-
-    // ✅ CLEANUP
+    connect();
     return () => {
-      if (ws.readyState === WebSocket.OPEN) {
+      stopped = true;
+      clearTimeout(retry);
+      if (ws) {
+        ws.onclose = null;
         ws.close();
       }
+      if (wsRef.current === ws) wsRef.current = null;
     };
-    // eslint-disable-next-line
-  }, [username]);
+  }, [username, isLoggedIn, clearSession]);
 
   // ✅ Send message via WebSocket
   const sendMessage = () => {
-    if (!text) return;
+    if (!text || !activeChat || !isLoggedIn) return;
 
     // ✅ check connection
     if (!wsRef.current || wsRef.current.readyState !== 1) {
@@ -497,16 +555,14 @@ function App() {
     wsRef.current.send(
       JSON.stringify({
         type: "message",
-        id: Date.now().toString(),
-        sender: username,
         receiver: activeChat,
         text: text,
-        time: new Date().toISOString(), // ✅ FIXED
       }),
     );
 
     setText("");
   };
+  if (authLoading) return <div role="status">Checking session…</div>;
   if (!isLoggedIn) {
     return (
       <div
@@ -525,6 +581,7 @@ function App() {
 
         <input
           placeholder="Username"
+          autoComplete="username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           style={{ padding: "10px", borderRadius: "6px" }}
@@ -533,40 +590,25 @@ function App() {
         <input
           type="password"
           placeholder="Password"
+          autoComplete="current-password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
           style={{ padding: "10px", borderRadius: "6px" }}
         />
 
-        <button onClick={handleLogin}>Login</button>
-        <button onClick={handleRegister}>Register</button>
+        {authError && <div role="alert">{authError}</div>}
+        <button disabled={authBusy} onClick={handleLogin}>Login</button>
+        <button disabled={authBusy} onClick={handleRegister}>Register</button>
       </div>
     );
   }
-  const visibleMessages = safeMessages.filter((msg) => {
-    if (!msg) return false;
+  const visibleMessages = safeMessages.filter((msg) =>
+    msg && activeChat && (
+      (msg.sender === username && msg.receiver === activeChat) ||
+      (msg.sender === activeChat && msg.receiver === username)
+    )
+  );
 
-    if (msg.deleted_for && msg.deleted_for.includes(username)) {
-      return false;
-    }
-
-    const sender = msg.sender?.toLowerCase();
-    const receiver = msg.receiver?.toLowerCase();
-    const user = username?.toLowerCase();
-    const active = activeChat?.toLowerCase();
-
-    if (!sender || !receiver || !user) return false;
-
-    // 👉 if no chat selected → show nothing OR all (choose behavior)
-    if (!active) return true; // or return false if you want blank screen
-
-    return (
-      (sender === user && receiver === active) ||
-      (sender === active && receiver === user)
-    );
-  });
-
-  // // console.log("VISIBLE:", visibleMessages);
 
   return (
     <div
@@ -599,16 +641,11 @@ function App() {
               onClick={() => {
                 setActiveChat(c);
 
-                fetch(`${BASE_URL}/setActiveChat`, {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                  },
-                  body: JSON.stringify({
-                    user: username,
-                    chat: c,
-                  }),
-                });
+                const current = generation.current;
+                api("/setActiveChat", { body: { chat: c } })
+                  .then((res) => {
+                    if (res.status === 401 && current === generation.current) clearSession();
+                  }).catch(() => { /* chat selection is usable offline */ });
               }}
               style={{
                 padding: "12px",
@@ -637,7 +674,7 @@ function App() {
                   >
                     <span>{c}</span>
 
-                    {isLoggedIn && onlineUsers.includes(c.toLowerCase()) && (
+                    {isLoggedIn && onlineUsers.includes(c) && (
                       <span
                         style={{
                           width: "8px",
@@ -734,7 +771,7 @@ function App() {
               </div>
 
               <div style={{ fontSize: "12px", opacity: 0.7 }}>
-                {onlineUsers.includes(activeChat?.toLowerCase())
+                {onlineUsers.includes(activeChat)
                   ? "Online"
                   : "Offline"}
               </div>
@@ -1058,7 +1095,7 @@ function App() {
                   e.target.style.background = "#dc2626";
                   e.target.style.transform = "scale(1)";
                 }}
-                onClick={handleDeleteAccount}
+                onClick={() => { setShowSettings(false); setShowDeleteAccount(true); }}
               >
                 Delete Account
               </button>
@@ -1069,7 +1106,7 @@ function App() {
           <>
             {/* 🔹 Overlay */}
             <div
-              onClick={() => setShowChangePass(false)}
+              onClick={() => { setShowChangePass(false); setOldPassword(""); setNewPassword(""); }}
               style={{
                 position: "fixed",
                 top: 0,
@@ -1101,6 +1138,7 @@ function App() {
               <input
                 type="password"
                 placeholder="Old Password"
+                autoComplete="current-password"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
                 style={{
@@ -1115,6 +1153,8 @@ function App() {
               <input
                 type="password"
                 placeholder="New Password"
+                autoComplete="new-password"
+                minLength={12}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 style={{
@@ -1126,11 +1166,29 @@ function App() {
                 }}
               />
 
-              <button style={btnStyle} onClick={handleChangePassword}>
+              <button style={btnStyle} disabled={authBusy} onClick={handleChangePassword}>
                 Update Password
               </button>
             </div>
           </>
+        )}
+        {showDeleteAccount && (
+          <div role="dialog" aria-modal="true" aria-label="Delete account"
+            style={{ position: "fixed", inset: 0, zIndex: 200, background: "#0008",
+              display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <div style={{ background: "#1e293b", padding: 20, borderRadius: 12, width: 280 }}>
+              <h4>Delete account permanently?</h4>
+              <p>Enter your current password. Your account and messages will be deleted.</p>
+              <input type="password" autoComplete="current-password" aria-label="Current password"
+                value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)}
+                style={{ width: "100%", padding: 8, marginBottom: 12 }} />
+              <button style={{ ...btnStyle, background: "#dc2626" }} disabled={authBusy || !deletePassword}
+                onClick={handleDeleteAccount}>Delete my account</button>
+              <button style={btnStyle} disabled={authBusy} onClick={() => {
+                setDeletePassword(""); setShowDeleteAccount(false);
+              }}>Cancel</button>
+            </div>
+          </div>
         )}
         {typingUser && typingUser === activeChat && (
           <div
@@ -1170,7 +1228,6 @@ function App() {
                 wsRef.current.send(
                   JSON.stringify({
                     type: "typing",
-                    sender: username,
                     receiver: activeChat, // ✅ MUST
                   }),
                 );
@@ -1232,11 +1289,11 @@ function App() {
               onMouseEnter={(e) => (e.target.style.background = "#334155")}
               onMouseLeave={(e) => (e.target.style.background = "transparent")}
               onClick={() => {
+                if (wsRef.current?.readyState !== WebSocket.OPEN) return;
                 wsRef.current.send(
                   JSON.stringify({
                     type: "delete_for_me",
                     id: menu.msg.id,
-                    user: username,
                   }),
                 );
                 setMenu(null);
@@ -1259,15 +1316,11 @@ function App() {
                   (e.target.style.background = "transparent")
                 }
                 onClick={() => {
+                  if (wsRef.current?.readyState !== WebSocket.OPEN) return;
                   wsRef.current.send(
                     JSON.stringify({
                       type: "delete_for_everyone",
                       id: menu.msg.id,
-                      user: username,
-                      receiver:
-                        menu.msg.receiver === username
-                          ? menu.msg.sender
-                          : menu.msg.receiver,
                     }),
                   );
                   setMenu(null);

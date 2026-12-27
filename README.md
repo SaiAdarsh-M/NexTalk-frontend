@@ -1,70 +1,45 @@
-# Getting Started with Create React App
+# NexTalk frontend
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+React chat client for the [NexTalk C++/Crow API](https://github.com/SaiAdarsh-M/NexTalk).
+This version requires the corresponding authenticated backend.
 
-## Available Scripts
+## Local development
 
-In the project directory, you can run:
+```sh
+npm ci
+REACT_APP_API_URL=http://localhost:18080 npm start
+```
 
-### `npm start`
+Run the backend with `FRONTEND_ORIGIN=http://localhost:3000`,
+`AUTH_INSECURE_LOCAL_DEV=1`, and `PORT=18080`. Use the same hostname
+on both origins; never enable insecure development cookies in production.
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+## Production
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+Prefer serving this frontend and proxying API paths and `/ws` under the same
+HTTPS origin. Leave `REACT_APP_API_URL` unset for that deployment, or set it to
+an exact HTTPS API origin with no trailing path. Configure the backend's exact
+`FRONTEND_ORIGIN`, cookie policy, TLS, and persistent SQLite volume. Browsers
+may reject cross-site cookies even if the backend is configured with
+`AUTH_CROSS_SITE=1`; same-origin hosting avoids this problem.
 
-### `npm test`
+The browser stores the server-issued opaque session only in an HttpOnly cookie.
+React never reads a bearer token or stores authentication in localStorage.
+All API calls include credentials. The UI verifies `/me` on startup and after
+login, and checks the session while signed in. Legacy username storage is
+removed. The WebSocket upgrade carries the cookie and the backend derives
+the actor for each event. Logout revokes the session; changing a password or
+deleting an account requires the current password and signs the user out.
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+Deploy the new frontend and backend together. Users must sign in again.
+New passwords must contain at least 12 characters (server validates UTF-8 byte length).
 
-### `npm run build`
+## Development checks
 
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
+```sh
+npm test -- --watchAll=false --runInBand
+npm run build
+```
 
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
-
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
-
-### `npm run eject`
-
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
-
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
-
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
-
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
-
-## Learn More
-
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
-
-To learn React, check out the [React documentation](https://reactjs.org/).
-
-### Code Splitting
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+The tests cover server verification of persisted login state, invalid login,
+credentialed requests, and WebSocket creation only after authentication.
