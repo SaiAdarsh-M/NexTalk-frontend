@@ -53,3 +53,7 @@ existing static hosting can keep its current publish directory. The existing
 updating the Vercel or other static host build environment. Neither is a secret.
 The checked-in `vercel.json` explicitly chooses Vite and the compatible
 `build/` output, avoiding a stale Create React App framework preset.
+
+## Account security and recovery
+
+The matching backend supports one-time recovery codes, optional authenticator MFA, and optional Gmail API email verification/password recovery. Account security is available in the profile menu. Recovery codes are displayed once and must be saved offline. Authenticator setup uses a manual base32 key, standard six-digit time-based codes, and a saved recovery code; enrollment signs the user out. An email link is handled in the URL fragment and cleared from the browser address bar before submission. Email delivery needs backend OAuth configuration; no Gmail credential belongs in the browser. Existing users can enroll a verified email after reauthentication; new accounts must verify when the server enables email delivery.

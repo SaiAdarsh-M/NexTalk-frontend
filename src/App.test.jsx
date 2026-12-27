@@ -35,7 +35,7 @@ test("does not trust a legacy localStorage identity or load private data before 
   render(<App />);
   await screen.findByRole("heading", { name: "Login" });
   expect(window.localStorage.getItem("user")).toBeNull();
-  expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(["/me"]);
+  expect(fetch.mock.calls.map(([url]) => new URL(url).pathname).sort()).toEqual(["/auth/config", "/me"]);
   fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "alice" } });
   expect(sockets).toHaveLength(0);
 });
@@ -44,6 +44,7 @@ test("successful login verifies the cookie, then fetches private data with crede
   let authenticated = false;
   fetch.mockImplementation(async (url, options) => {
     const path = new URL(url).pathname;
+    if (path === "/auth/config") return result(200, { emailAvailable: false });
     if (path === "/login") {
       expect(JSON.parse(options.body)).toEqual({ username: "alice", password: "long password" });
       authenticated = true;
@@ -78,5 +79,27 @@ test("rejected credentials leave the UI logged out and no WebSocket opens", asyn
   fireEvent.click(screen.getByRole("button", { name: "Login" }));
   await screen.findByRole("alert");
   expect(screen.getByRole("heading", { name: "Login" })).toBeInTheDocument();
+  expect(sockets).toHaveLength(0);
+});
+
+
+test("recovery form passes only the entered recovery code and new password", async () => {
+  fetch.mockImplementation(async (url, options) => {
+    const path=new URL(url).pathname;
+    if(path==="/auth/config")return result(200,{emailAvailable:false});
+    if(path==="/me")return result(401);
+    if(path==="/recovery/reset"){
+      expect(JSON.parse(options.body)).toEqual({username:"alice",recoveryCode:"demo-code",newPassword:"long recovery password"});
+      return result(204);
+    }
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);await screen.findByRole("heading",{name:"Login"});
+  fireEvent.change(screen.getByPlaceholderText("Username"),{target:{value:"alice"}});
+  fireEvent.click(screen.getByRole("button",{name:"Forgot password?"}));
+  fireEvent.change(screen.getByLabelText("Recovery code"),{target:{value:"demo-code"}});
+  fireEvent.change(screen.getByLabelText("Recovery new password"),{target:{value:"long recovery password"}});
+  fireEvent.click(screen.getByRole("button",{name:"Reset password"}));
+  await screen.findByRole("heading",{name:"Login"});
   expect(sockets).toHaveLength(0);
 });
