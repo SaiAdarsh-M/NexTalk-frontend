@@ -1,5 +1,6 @@
 import { render, screen, waitFor, fireEvent } from "@testing-library/react";
-import App from "./App";
+import App from "./App.jsx";
+import { vi } from "vitest";
 
 const result = (status, body = {}) => ({
   status,
@@ -10,22 +11,22 @@ const result = (status, body = {}) => ({
 let sockets;
 beforeEach(() => {
   sockets = [];
-  global.fetch = jest.fn();
+  global.fetch = vi.fn();
   global.WebSocket = class MockWebSocket {
     static OPEN = 1;
     constructor(url) {
       this.url = url;
       this.readyState = 1;
-      this.close = jest.fn();
-      this.send = jest.fn();
+      this.close = vi.fn();
+      this.send = vi.fn();
       sockets.push(this);
     }
   };
   window.localStorage.clear();
-  window.alert = jest.fn();
+  window.alert = vi.fn();
 });
 afterEach(() => {
-  jest.restoreAllMocks();
+  vi.restoreAllMocks();
 });
 
 test("does not trust a legacy localStorage identity or load private data before authentication", async () => {
