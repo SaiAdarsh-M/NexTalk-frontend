@@ -1,6 +1,6 @@
 // Same-origin reverse proxy is preferred. Only an exact, configured HTTPS origin
 // (or local development) should serve the API; authentication is an HttpOnly cookie.
-const configured = process.env.REACT_APP_API_URL;
+const configured = import.meta.env.VITE_API_URL || import.meta.env.REACT_APP_API_URL;
 export const API_URL = (configured || window.location.origin).replace(/\/$/, "");
 
 export function api(path, options = {}) {

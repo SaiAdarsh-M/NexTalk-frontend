@@ -1,13 +1,13 @@
 # NexTalk frontend
 
-React chat client for the [NexTalk C++/Crow API](https://github.com/SaiAdarsh-M/NexTalk).
+React + Vite chat client for the [NexTalk C++/Crow API](https://github.com/SaiAdarsh-M/NexTalk).
 This version requires the corresponding authenticated backend.
 
 ## Local development
 
 ```sh
 npm ci
-REACT_APP_API_URL=http://localhost:18080 npm start
+VITE_API_URL=http://localhost:18080 npm start
 ```
 
 Run the backend with `FRONTEND_ORIGIN=http://localhost:3000`,
@@ -17,11 +17,11 @@ on both origins; never enable insecure development cookies in production.
 ## Production
 
 Prefer serving this frontend and proxying API paths and `/ws` under the same
-HTTPS origin. Leave `REACT_APP_API_URL` unset for that deployment, or set it to
+HTTPS origin. Leave `VITE_API_URL` and `REACT_APP_API_URL` unset for that deployment, or set `VITE_API_URL` to
 an exact HTTPS API origin with no trailing path. Configure the backend's exact
-`FRONTEND_ORIGIN`, cookie policy, TLS, and persistent SQLite volume. Browsers
-may reject cross-site cookies even if the backend is configured with
-`AUTH_CROSS_SITE=1`; same-origin hosting avoids this problem.
+`FRONTEND_ORIGIN`, cookie policy, TLS, and persistent SQLite volume. The backend's `AUTH_CROSS_SITE=1` mode uses partitioned secure cookies; older
+browsers or stricter privacy settings may still reject cross-site cookies.
+Same-origin hosting avoids this problem.
 
 The browser stores the server-issued opaque session only in an HttpOnly cookie.
 React never reads a bearer token or stores authentication in localStorage.
@@ -37,9 +37,19 @@ New passwords must contain at least 12 characters (server validates UTF-8 byte l
 ## Development checks
 
 ```sh
-npm test -- --watchAll=false --runInBand
+npm test
 npm run build
 ```
 
 The tests cover server verification of persisted login state, invalid login,
 credentialed requests, and WebSocket creation only after authentication.
+
+## Hosting compatibility
+
+Use Node 22.24.0 (see `.node-version`) and `npm ci && npm run build`.
+Vite intentionally uses the existing `build/` directory, not `dist/`, so
+existing static hosting can keep its current publish directory. The existing
+`REACT_APP_API_URL` is a compatibility alias; prefer `VITE_API_URL` when
+updating the Vercel or other static host build environment. Neither is a secret.
+The checked-in `vercel.json` explicitly chooses Vite and the compatible
+`build/` output, avoiding a stale Create React App framework preset.
