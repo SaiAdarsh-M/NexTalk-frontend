@@ -86,10 +86,10 @@ test("rejected credentials leave the UI logged out and no WebSocket opens", asyn
 test("recovery form passes only the entered recovery code and new password", async () => {
   fetch.mockImplementation(async (url, options) => {
     const path=new URL(url).pathname;
-    if(path==="/auth/config")return result(200,{emailAvailable:false});
+    if(path==="/auth/config")return result(200,{emailAvailable:false,minPasswordLength:6});
     if(path==="/me")return result(401);
     if(path==="/recovery/reset"){
-      expect(JSON.parse(options.body)).toEqual({username:"alice",recoveryCode:"demo-code",newPassword:"long recovery password"});
+      expect(JSON.parse(options.body)).toEqual({username:"alice",recoveryCode:"demo-code",newPassword:"demo42"});
       return result(204);
     }
     throw Error("Unexpected endpoint");
@@ -98,8 +98,97 @@ test("recovery form passes only the entered recovery code and new password", asy
   fireEvent.change(screen.getByPlaceholderText("Username"),{target:{value:"alice"}});
   fireEvent.click(screen.getByRole("button",{name:"Forgot password?"}));
   fireEvent.change(screen.getByLabelText("Recovery code"),{target:{value:"demo-code"}});
-  fireEvent.change(screen.getByLabelText("Recovery new password"),{target:{value:"long recovery password"}});
+  fireEvent.change(screen.getByLabelText("Recovery new password"),{target:{value:"demo42"}});
+  fireEvent.change(screen.getByLabelText("Confirm new password"),{target:{value:"demo42"}});
   fireEvent.click(screen.getByRole("button",{name:"Reset password"}));
   await screen.findByRole("heading",{name:"Login"});
   expect(sockets).toHaveLength(0);
+});
+
+test("registration waits for config, validates email and passwords, and sends six-character password", async () => {
+  let resolveConfig;
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return await new Promise(resolve => { resolveConfig = resolve; });
+    if (path === "/register") {
+      expect(JSON.parse(options.body)).toEqual({ username: "demo-user", email: "demo@example.invalid", password: "demo42" });
+      return result(201);
+    }
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  expect(screen.queryByPlaceholderText("Email address")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+  expect(screen.getByRole("button", { name: "Register" })).toBeDisabled();
+  resolveConfig(result(200, { emailAvailable: true, minPasswordLength: 6 }));
+  await screen.findByPlaceholderText("Email address");
+  fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
+  const password = screen.getByPlaceholderText("Password");
+  const confirmation = screen.getByPlaceholderText("Confirm password");
+  fireEvent.change(password, { target: { value: "short" } });
+  fireEvent.change(confirmation, { target: { value: "short" } });
+  fireEvent.click(screen.getByRole("button", { name: "Register" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("valid email");
+  fireEvent.change(screen.getByPlaceholderText("Email address"), { target: { value: "demo@example.invalid" } });
+  fireEvent.click(screen.getByRole("button", { name: "Register" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("at least 6");
+  fireEvent.change(password, { target: { value: "demo42" } });
+  expect(password).toHaveAttribute("type", "password");
+  fireEvent.click(screen.getByRole("button", { name: "Show password", exact: true }));
+  expect(password).toHaveAttribute("type", "text");
+  expect(password).toHaveValue("demo42");
+  fireEvent.click(screen.getByRole("button", { name: "Hide password", exact: true }));
+  expect(password).toHaveAttribute("type", "password");
+  fireEvent.click(screen.getByRole("button", { name: "Register" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Passwords do not match");
+  fireEvent.change(confirmation, { target: { value: "demo42" } });
+  expect(fetch.mock.calls.filter(([url]) => new URL(url).pathname === "/register")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Register" }));
+  await screen.findByRole("heading", { name: "Resend verification" });
+  expect(screen.getByRole("status")).toHaveTextContent("Check your inbox");
+  expect(screen.getByPlaceholderText("Password")).toHaveValue("");
+});
+
+test("failed auth config blocks registration until a successful retry", async () => {
+  let attempts = 0;
+  fetch.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return ++attempts === 1 ? result(503) : result(200, { emailAvailable: true, minPasswordLength: 6 });
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+  const retry = await screen.findByRole("button", { name: "Retry" });
+  expect(screen.getByRole("button", { name: "Register" })).toBeDisabled();
+  fireEvent.click(retry);
+  await screen.findByPlaceholderText("Email address");
+  expect(screen.getByRole("button", { name: "Register" })).toBeEnabled();
+});
+
+test("email reset checks six-character password confirmation", async () => {
+  const token = "a".repeat(64);
+  window.history.replaceState(null, "", "/#reset-email=" + token);
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
+    if (path === "/email/reset/confirm") {
+      expect(JSON.parse(options.body)).toEqual({ token, newPassword: "demo42" });
+      return result(204);
+    }
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Reset your password" });
+  expect(window.location.hash).toBe("");
+  fireEvent.change(screen.getByPlaceholderText("New password"), { target: { value: "demo42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Passwords do not match");
+  fireEvent.change(screen.getByPlaceholderText("Confirm new password"), { target: { value: "demo42" } });
+  fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
+  await screen.findByRole("heading", { name: "Login" });
 });

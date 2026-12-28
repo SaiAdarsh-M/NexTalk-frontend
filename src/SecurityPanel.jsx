@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, responseError } from "./api";
+import PasswordInput from "./PasswordInput.jsx";
 
 export default function SecurityPanel({ profile, onProfile, onClose, onReauth }) {
   const [password, setPassword] = useState("");
@@ -28,7 +29,7 @@ export default function SecurityPanel({ profile, onProfile, onClose, onReauth })
     <div style={{background:"#1e293b",padding:20,borderRadius:12,width:"min(400px, 90vw)",maxHeight:"85vh",overflowY:"auto"}}>
       <h3>Account security</h3>
       <p>Recovery code: {profile.recoveryConfigured ? "Configured" : "Not configured"}. Authenticator: {profile.mfaEnabled ? "Enabled" : "Not enabled"}.</p>
-      <input style={field} type="password" autoComplete="current-password" aria-label="Security current password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Current password" />
+      <PasswordInput style={{marginBottom:8}} autoComplete="current-password" aria-label="Security current password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Current password" />
       {(profile.mfaEnabled || seed) && <input style={field} inputMode="numeric" autoComplete="one-time-code" aria-label="Security authenticator code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} placeholder="6-digit authenticator code" />}
       {error && <p role="alert">{error}</p>}
       <p>A recovery code can reset your password and remove MFA. Keep it offline; generating a new code invalidates the previous one.</p>
