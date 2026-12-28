@@ -31,9 +31,12 @@ export function socketURL() {
 export async function readMailReceipt(response) {
   try {
     const data = await response.json();
-    if (data.mailStatus === "failed") return { status: "failed", receipt: null };
+    // Never render a raw email in a public recovery notice, even if an older
+    // or misconfigured backend returns unexpected data.
+    const emailHint = typeof data.emailHint === "string" && /^\*{4}(?:[a-zA-Z0-9._%+-]{2})?@\*{4}$/.test(data.emailHint) ? data.emailHint : null;
+    if (data.mailStatus === "failed") return { status: "failed", receipt: null, emailHint };
     if (data.mailStatus === "queued" && /^[a-f0-9]{64}$/.test(data.mailReceipt)) {
-      return { status: "queued", receipt: data.mailReceipt };
+      return { status: "queued", receipt: data.mailReceipt, emailHint };
     }
   } catch { /* legacy text responses */ }
   return { status: "unknown", receipt: null };
@@ -54,9 +57,9 @@ export async function pollMailStatus(receipt, attempts = 12) {
 }
 
 export function mailStatusMessage(status, email, kind) {
-  const action = kind === "recovery" ? "Recovery instructions" : "Verification email";
-  if (status === "sent") return `${action} sent to ${email} (accepted by Gmail). Check your inbox and Spam. ${kind === "recovery" ? "The email explains the recovery options for your account." : "Open the verification link before signing in."}`;
-  if (status === "failed") return `${action} could not be sent. Please try again in a moment.`;
+  const action = kind === "recovery" ? "Password reset link" : "Verification email";
+  if (status === "sent") return `${action} sent to ${email} (accepted by Gmail). Check your inbox and Spam. ${kind === "recovery" ? "Open the link within 15 minutes to reset your password." : "Open the verification link before signing in."}`;
+  if (status === "failed") return `${action} could not be sent${kind === "recovery" ? " to " + email : ""}. Please try again in a moment.`;
   if (status === "queued") return `${action} is queued for ${email}. Sending has not been confirmed yet.`;
-  return `${action} delivery has not been confirmed. Check your inbox and Spam before requesting another email.`;
+  return `${action} delivery${kind === "recovery" ? " to " + email : ""} has not been confirmed. Check your inbox and Spam before requesting another email.`;
 }

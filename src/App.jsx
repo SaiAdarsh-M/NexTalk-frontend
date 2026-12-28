@@ -176,6 +176,7 @@ function App() {
 
   const showMailResult = async (res, recipient, kind, prefix = "") => {
     const info = await readMailReceipt(res);
+    if (kind === "recovery") recipient = info.emailHint || "your registered email";
     setMailCheck(info.receipt ? { receipt: info.receipt, recipient, kind, prefix } : null);
     setAuthNotice(prefix + mailStatusMessage(info.status, recipient, kind));
     if (info.receipt) {
@@ -293,12 +294,12 @@ function App() {
     if(authBusy)return;
     setAuthNotice(""); setMailCheck(null);
     const recipient = email.trim();
-    if (!username || !validRegistrationEmail(recipient) || (kind === "resend" && !password)) {
-      setAuthError(kind === "resend" ? "Enter your username, password and valid email address." : "Enter your username and the email address you registered with."); return;
+    if (!username.trim() || (kind === "resend" && (!validRegistrationEmail(recipient) || !password))) {
+      setAuthError(kind === "resend" ? "Enter your username, password and valid email address." : "Enter your username."); return;
     }
     setAuthBusy(true);setAuthError("");
     try {
-      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email:recipient}}) : await api("/email/reset/request",{body:{username,email:recipient}});
+      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email:recipient}}) : await api("/email/reset/request",{body:{username}});
       if(!res.ok){setAuthError(await responseError(res,"Email request failed"));return;}
       await showMailResult(res, recipient, kind === "resend" ? "verification" : "recovery");
     } catch {setAuthError("Unable to confirm the email request. Check your inbox before trying again.");}
@@ -738,9 +739,8 @@ function App() {
         <label>Username<input placeholder="Username" autoComplete="username" value={username} disabled={authBusy} onChange={e=>setUsername(e.target.value)} /></label>
         {recovering ? <>
           {emailAvailable && <>
-            <label>Registered email address<input type="email" placeholder="Registered email address" autoComplete="email" value={email} disabled={authBusy} onChange={e=>setEmail(e.target.value)} /></label>
-            <button type="button" disabled={authBusy || !username || !email.trim()} onClick={()=>handleEmailRequest("reset")}>Send recovery email</button>
-            <p className="helper">The email will explain whether your account can be reset. Or use your saved one-time recovery code.</p>
+            <button type="button" disabled={authBusy || !username.trim()} onClick={()=>handleEmailRequest("reset")}>Send reset link</button>
+            <p className="helper">We will send a reset link to your registered, verified email. Or use your saved one-time recovery code.</p>
           </>}
           <label>Recovery code<PasswordInput aria-label="Recovery code" placeholder="Recovery code" autoComplete="off" value={recoveryCode} disabled={authBusy} onChange={e=>setRecoveryCode(e.target.value)} /></label>
           <label>New password<PasswordInput aria-label="Recovery new password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} disabled={authBusy} onChange={e=>setRecoveryPassword(e.target.value)} /></label>
@@ -766,7 +766,7 @@ function App() {
         {emailAvailable && <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("resend")}>Resend verification</button>}
       </> : <>
         <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("login")}>Back to login</button>
-        {registering && emailAvailable && <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("resend")}>Resend verification</button>}
+        {(registering || recovering) && emailAvailable && <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("resend")}>Resend verification</button>}
       </>}
     </section></main>;
   }

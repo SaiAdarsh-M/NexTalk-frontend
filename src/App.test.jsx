@@ -193,15 +193,15 @@ test("email reset checks six-character password confirmation", async () => {
   await screen.findByRole("heading", { name: "Login" });
 });
 
-test("email recovery requires registered address and confirms Gmail accepted the message", async () => {
+test("email recovery needs only username and shows masked destination after Gmail acceptance", async () => {
   const receipt = "b".repeat(64);
   fetch.mockImplementation(async (url, options) => {
     const path = new URL(url).pathname;
     if (path === "/me") return result(401);
     if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6, mailReceipts: true });
     if (path === "/email/reset/request") {
-      expect(JSON.parse(options.body)).toEqual({ username: "demo-user", email: "demo@example.invalid" });
-      return result(202, { mailStatus: "queued", mailReceipt: receipt });
+      expect(JSON.parse(options.body)).toEqual({ username: "demo-user" });
+      return result(202, { mailStatus: "queued", mailReceipt: receipt, emailHint: "****mo@****" });
     }
     if (path === "/email/status") {
       expect(JSON.parse(options.body)).toEqual({ receipt });
@@ -213,12 +213,11 @@ test("email recovery requires registered address and confirms Gmail accepted the
   await screen.findByRole("heading", { name: "Login" });
   fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
   fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
-  const email = await screen.findByPlaceholderText("Registered email address");
-  expect(screen.getByRole("button", { name: "Send recovery email" })).toBeDisabled();
-  fireEvent.change(email, { target: { value: "demo@example.invalid" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
+  expect(screen.queryByPlaceholderText("Registered email address")).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Send reset link" }));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("accepted by Gmail"));
-  expect(screen.getByRole("status")).toHaveTextContent("demo@example.invalid");
+  expect(screen.getByRole("status")).toHaveTextContent("****mo@****");
+  expect(screen.getByRole("status")).not.toHaveTextContent("demo@example.invalid");
   expect(screen.queryByText("If your account has a verified email")).not.toBeInTheDocument();
 });
 
@@ -227,7 +226,7 @@ test("email recovery reports a failed Gmail send rather than claiming success", 
     const path = new URL(url).pathname;
     if (path === "/me") return result(401);
     if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
-    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "c".repeat(64) });
+    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "c".repeat(64), emailHint: "****mo@****" });
     if (path === "/email/status") return result(200, { mailStatus: "failed" });
     throw Error("Unexpected endpoint");
   });
@@ -235,8 +234,7 @@ test("email recovery reports a failed Gmail send rather than claiming success", 
   await screen.findByRole("heading", { name: "Login" });
   fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
   fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
-  fireEvent.change(await screen.findByPlaceholderText("Registered email address"), { target: { value: "demo@example.invalid" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send reset link" }));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("could not be sent"));
 });
 
@@ -245,7 +243,7 @@ test("unknown email delivery status does not claim the email was sent", async ()
     const path = new URL(url).pathname;
     if (path === "/me") return result(401);
     if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
-    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "d".repeat(64) });
+    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "d".repeat(64), emailHint: "demo@example.invalid" });
     if (path === "/email/status") return result(404);
     throw Error("Unexpected endpoint");
   });
@@ -253,8 +251,33 @@ test("unknown email delivery status does not claim the email was sent", async ()
   await screen.findByRole("heading", { name: "Login" });
   fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
   fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
-  fireEvent.change(await screen.findByPlaceholderText("Registered email address"), { target: { value: "demo@example.invalid" } });
-  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
-  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("delivery has not been confirmed"));
+  fireEvent.click(await screen.findByRole("button", { name: "Send reset link" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("delivery to your registered email has not been confirmed"));
   expect(screen.getByRole("button", { name: "Check email send status" })).toBeEnabled();
+  expect(screen.getByRole("status")).not.toHaveTextContent("demo@example.invalid");
+});
+
+
+test("email recovery rejects blank usernames and explains unverified email without claiming a send", async () => {
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
+    if (path === "/email/reset/request") {
+      expect(JSON.parse(options.body)).toEqual({ username: "pending-user" });
+      return result(409, { error: "Your registered email is not verified. Use Resend verification." });
+    }
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+  const button = await screen.findByRole("button", { name: "Send reset link" });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "pending-user" } });
+  fireEvent.click(button);
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("not verified"));
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check email send status" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Resend verification" })).toBeEnabled();
 });
