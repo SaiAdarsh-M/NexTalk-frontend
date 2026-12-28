@@ -192,3 +192,69 @@ test("email reset checks six-character password confirmation", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Reset password" }));
   await screen.findByRole("heading", { name: "Login" });
 });
+
+test("email recovery requires registered address and confirms Gmail accepted the message", async () => {
+  const receipt = "b".repeat(64);
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6, mailReceipts: true });
+    if (path === "/email/reset/request") {
+      expect(JSON.parse(options.body)).toEqual({ username: "demo-user", email: "demo@example.invalid" });
+      return result(202, { mailStatus: "queued", mailReceipt: receipt });
+    }
+    if (path === "/email/status") {
+      expect(JSON.parse(options.body)).toEqual({ receipt });
+      return result(200, { mailStatus: "sent" });
+    }
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+  const email = await screen.findByPlaceholderText("Registered email address");
+  expect(screen.getByRole("button", { name: "Send recovery email" })).toBeDisabled();
+  fireEvent.change(email, { target: { value: "demo@example.invalid" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("accepted by Gmail"));
+  expect(screen.getByRole("status")).toHaveTextContent("demo@example.invalid");
+  expect(screen.queryByText("If your account has a verified email")).not.toBeInTheDocument();
+});
+
+test("email recovery reports a failed Gmail send rather than claiming success", async () => {
+  fetch.mockImplementation(async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
+    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "c".repeat(64) });
+    if (path === "/email/status") return result(200, { mailStatus: "failed" });
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+  fireEvent.change(await screen.findByPlaceholderText("Registered email address"), { target: { value: "demo@example.invalid" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("could not be sent"));
+});
+
+test("unknown email delivery status does not claim the email was sent", async () => {
+  fetch.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === "/me") return result(401);
+    if (path === "/auth/config") return result(200, { emailAvailable: true, minPasswordLength: 6 });
+    if (path === "/email/reset/request") return result(202, { mailStatus: "queued", mailReceipt: "d".repeat(64) });
+    if (path === "/email/status") return result(404);
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await screen.findByRole("heading", { name: "Login" });
+  fireEvent.change(screen.getByPlaceholderText("Username"), { target: { value: "demo-user" } });
+  fireEvent.click(screen.getByRole("button", { name: "Forgot password?" }));
+  fireEvent.change(await screen.findByPlaceholderText("Registered email address"), { target: { value: "demo@example.invalid" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send recovery email" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("delivery has not been confirmed"));
+  expect(screen.getByRole("button", { name: "Check email send status" })).toBeEnabled();
+});

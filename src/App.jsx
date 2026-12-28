@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from "react";
-import { api, responseError, socketURL } from "./api";
+import { api, responseError, socketURL, readMailReceipt, pollMailStatus, mailStatusMessage } from "./api";
 import { useMemo } from "react";
 import SecurityPanel from "./SecurityPanel.jsx";
 import PasswordInput from "./PasswordInput.jsx";
@@ -32,6 +32,7 @@ function App() {
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState("");
   const [authNotice, setAuthNotice] = useState("");
+  const [mailCheck, setMailCheck] = useState(null);
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [deletedUsers, setDeletedUsers] = useState([]);
   const [showChangePass, setShowChangePass] = useState(false);
@@ -76,7 +77,7 @@ function App() {
     return () => { active = false; abort.abort(); clearTimeout(timeout); };
   }, [configAttempt]);
   const switchAuthMode = mode => {
-    setAuthMode(mode); setAuthError(""); setAuthNotice("");
+    setAuthMode(mode); setAuthError(""); setAuthNotice(""); setMailCheck(null);
     setPassword(""); setConfirmPassword(""); setOtp("");
     setRecoveryCode(""); setRecoveryPassword(""); setConfirmRecoveryPassword("");
   };
@@ -109,7 +110,7 @@ function App() {
       wsRef.current = null;
     }
     setIsLoggedIn(false);
-    setOtp(""); setProfile({}); setShowSecurity(false); setAuthMode("login"); setAuthNotice("");
+    setOtp(""); setProfile({}); setShowSecurity(false); setAuthMode("login"); setAuthNotice(""); setMailCheck(null);
     setRecoveryCode(""); setRecoveryPassword(""); setConfirmRecoveryPassword(""); setEmail(""); setEmailLink(null);
     setUsername("");
     setPassword(""); setConfirmPassword("");
@@ -173,6 +174,26 @@ function App() {
     }
   };
 
+  const showMailResult = async (res, recipient, kind, prefix = "") => {
+    const info = await readMailReceipt(res);
+    setMailCheck(info.receipt ? { receipt: info.receipt, recipient, kind, prefix } : null);
+    setAuthNotice(prefix + mailStatusMessage(info.status, recipient, kind));
+    if (info.receipt) {
+      const status = await pollMailStatus(info.receipt);
+      setAuthNotice(prefix + mailStatusMessage(status, recipient, kind));
+      if (status === "sent" || status === "failed") setMailCheck(null);
+    }
+  };
+  const checkMailResult = async () => {
+    if (authBusy || !mailCheck) return;
+    setAuthBusy(true);
+    try {
+      const status = await pollMailStatus(mailCheck.receipt, 4);
+      setAuthNotice(mailCheck.prefix + mailStatusMessage(status, mailCheck.recipient, mailCheck.kind));
+      if (status === "sent" || status === "failed") setMailCheck(null);
+    } finally { setAuthBusy(false); }
+  };
+
   const handleRegister = async () => {
     if (authBusy) return;
     setAuthNotice("");
@@ -189,7 +210,9 @@ function App() {
         return;
       }
       switchAuthMode(emailAvailable ? "resend" : "login");
-      setAuthNotice(emailAvailable ? "Account created. Check your inbox for a verification link before signing in. You can resend it below if needed." : "Account created. Sign in with your username and password.");
+      if (emailAvailable) {
+        await showMailResult(res, email.trim(), "verification", "Account created. ");
+      } else setAuthNotice("Account created. Sign in with your username and password.");
     } catch {
       setAuthError("Unable to reach the server. Please try again.");
     } finally { setAuthBusy(false); }
@@ -268,16 +291,17 @@ function App() {
 
   const handleEmailRequest = async (kind) => {
     if(authBusy)return;
-    setAuthNotice("");
-    if (!username || (kind === "resend" && (!password || !validRegistrationEmail(email.trim())))) {
-      setAuthError("Enter your username" + (kind === "resend" ? ", password and valid email address." : ".")); return;
+    setAuthNotice(""); setMailCheck(null);
+    const recipient = email.trim();
+    if (!username || !validRegistrationEmail(recipient) || (kind === "resend" && !password)) {
+      setAuthError(kind === "resend" ? "Enter your username, password and valid email address." : "Enter your username and the email address you registered with."); return;
     }
     setAuthBusy(true);setAuthError("");
     try {
-      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email:email.trim()}}) : await api("/email/reset/request",{body:{username}});
+      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email:recipient}}) : await api("/email/reset/request",{body:{username,email:recipient}});
       if(!res.ok){setAuthError(await responseError(res,"Email request failed"));return;}
-      setAuthNotice(kind==="resend" ? "Verification requested. Check your inbox." : "If your account has a verified email, a reset link will be sent.");
-    } catch {setAuthError("Unable to reach the server. Try again.");}
+      await showMailResult(res, recipient, kind === "resend" ? "verification" : "recovery");
+    } catch {setAuthError("Unable to confirm the email request. Check your inbox before trying again.");}
     finally {setPassword("");setAuthBusy(false);}
   };
   const handleEmailLink = async () => {
@@ -703,6 +727,7 @@ function App() {
       <h2>{recovering ? "Recover account" : registering ? "Create account" : resending ? "Resend verification" : "Login"}</h2>
       {(registering || resending || recovering) && configFeedback}
       {authNotice && <p role="status">{authNotice}</p>}
+      {mailCheck && <button type="button" disabled={authBusy} onClick={checkMailResult}>Check email send status</button>}
       <form noValidate onSubmit={event => {
         event.preventDefault();
         if (registering) handleRegister();
@@ -712,7 +737,11 @@ function App() {
       }}>
         <label>Username<input placeholder="Username" autoComplete="username" value={username} disabled={authBusy} onChange={e=>setUsername(e.target.value)} /></label>
         {recovering ? <>
-          {emailAvailable && <><button type="button" disabled={authBusy || !username} onClick={()=>handleEmailRequest("reset")}>Send email reset link</button><p className="helper">Or use your saved one-time recovery code.</p></>}
+          {emailAvailable && <>
+            <label>Registered email address<input type="email" placeholder="Registered email address" autoComplete="email" value={email} disabled={authBusy} onChange={e=>setEmail(e.target.value)} /></label>
+            <button type="button" disabled={authBusy || !username || !email.trim()} onClick={()=>handleEmailRequest("reset")}>Send recovery email</button>
+            <p className="helper">The email will explain whether your account can be reset. Or use your saved one-time recovery code.</p>
+          </>}
           <label>Recovery code<PasswordInput aria-label="Recovery code" placeholder="Recovery code" autoComplete="off" value={recoveryCode} disabled={authBusy} onChange={e=>setRecoveryCode(e.target.value)} /></label>
           <label>New password<PasswordInput aria-label="Recovery new password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} disabled={authBusy} onChange={e=>setRecoveryPassword(e.target.value)} /></label>
           <label>Confirm new password<PasswordInput placeholder="Confirm new password" autoComplete="new-password" value={confirmRecoveryPassword} disabled={authBusy} onChange={e=>setConfirmRecoveryPassword(e.target.value)} /></label>

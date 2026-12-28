@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, responseError } from "./api";
+import { api, responseError, readMailReceipt, pollMailStatus, mailStatusMessage } from "./api";
 import PasswordInput from "./PasswordInput.jsx";
 
 export default function SecurityPanel({ profile, onProfile, onClose, onReauth }) {
@@ -11,7 +11,7 @@ export default function SecurityPanel({ profile, onProfile, onClose, onReauth })
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [email, setEmail] = useState("");
-  const [emailRequested,setEmailRequested]=useState(false);
+  const [emailNotice,setEmailNotice]=useState("");
   const execute = async (path, body, success) => {
     if (busy) return;
     setError(""); setBusy(true);
@@ -41,8 +41,13 @@ export default function SecurityPanel({ profile, onProfile, onClose, onReauth })
       <hr />
       <p>Email: {profile.emailVerified ? "Verified" : profile.emailAvailable ? "Not verified" : "Delivery not configured"}</p>
       {profile.emailAvailable && !profile.emailVerified && <><input type="email" style={field} aria-label="Email address to verify" value={email} onChange={e=>setEmail(e.target.value)} placeholder="Email address" />
-        <button disabled={busy || !password || !email || (profile.mfaEnabled && otp.length!==6)} onClick={()=>execute("/email/enroll",{...credentials(),email},async()=>{setEmailRequested(true);setPassword("");})}>Send verification link</button>
-        {emailRequested && <p>Check your inbox and open the verification link.</p>}</>}
+        <button disabled={busy || !password || !email || (profile.mfaEnabled && otp.length!==6)} onClick={()=>execute("/email/enroll",{...credentials(),email},async res=>{
+          setPassword("");
+          const info=await readMailReceipt(res);
+          setEmailNotice(mailStatusMessage(info.status,email,"verification"));
+          if(info.receipt)setEmailNotice(mailStatusMessage(await pollMailStatus(info.receipt),email,"verification"));
+        })}>Send verification link</button>
+        {emailNotice && <p role="status">{emailNotice}</p>}</>}
       <hr />
       {!profile.mfaAvailable && !profile.mfaEnabled ? <p>Authenticator enrollment is not configured on this server.</p> : profile.mfaEnabled ?
         <button disabled={busy || !password || otp.length!==6} onClick={()=>execute("/mfa/disable",credentials(),onReauth)}>Disable authenticator</button> :

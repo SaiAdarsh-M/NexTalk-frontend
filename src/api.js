@@ -25,3 +25,38 @@ export function socketURL() {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.href;
 }
+
+// A 202/201 only means the request was accepted. Receipt status comes from the
+// background Gmail worker. Treat old servers, expired receipts and outages as unknown.
+export async function readMailReceipt(response) {
+  try {
+    const data = await response.json();
+    if (data.mailStatus === "failed") return { status: "failed", receipt: null };
+    if (data.mailStatus === "queued" && /^[a-f0-9]{64}$/.test(data.mailReceipt)) {
+      return { status: "queued", receipt: data.mailReceipt };
+    }
+  } catch { /* legacy text responses */ }
+  return { status: "unknown", receipt: null };
+}
+
+export async function pollMailStatus(receipt, attempts = 12) {
+  for (let i = 0; i < attempts; i++) {
+    if (i) await new Promise(resolve => setTimeout(resolve, 1500));
+    try {
+      const res = await api("/email/status", { body: { receipt }, signal: AbortSignal.timeout(10000) });
+      if (!res.ok) return "unknown";
+      const { mailStatus } = await res.json();
+      if (mailStatus === "sent" || mailStatus === "failed") return mailStatus;
+      if (mailStatus !== "queued") return "unknown";
+    } catch { return "unknown"; }
+  }
+  return "queued";
+}
+
+export function mailStatusMessage(status, email, kind) {
+  const action = kind === "recovery" ? "Recovery instructions" : "Verification email";
+  if (status === "sent") return `${action} sent to ${email} (accepted by Gmail). Check your inbox and Spam. ${kind === "recovery" ? "The email explains the recovery options for your account." : "Open the verification link before signing in."}`;
+  if (status === "failed") return `${action} could not be sent. Please try again in a moment.`;
+  if (status === "queued") return `${action} is queued for ${email}. Sending has not been confirmed yet.`;
+  return `${action} delivery has not been confirmed. Check your inbox and Spam before requesting another email.`;
+}
