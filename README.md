@@ -32,7 +32,7 @@ the actor for each event. Logout revokes the session; changing a password or
 deleting an account requires the current password and signs the user out.
 
 Deploy the new frontend and backend together. Users must sign in again.
-New passwords must contain at least 12 characters (server validates UTF-8 byte length).
+New passwords require at least 6 Unicode code points and at most 1024 UTF-8 bytes; longer passwords are recommended. The client reads the server policy from /auth/config and blocks registration until the configuration is known.
 
 ## Development checks
 

@@ -2,6 +2,16 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { api, responseError, socketURL } from "./api";
 import { useMemo } from "react";
 import SecurityPanel from "./SecurityPanel.jsx";
+import PasswordInput from "./PasswordInput.jsx";
+
+const validNewPassword = (value, minimum) =>
+  Array.from(value).length >= minimum && new TextEncoder().encode(value).length <= 1024 && !value.includes("\0");
+const validRegistrationEmail = value => {
+  const at = value.indexOf("@");
+  return value.length >= 5 && value.length <= 254 && at > 0 && at <= 64 &&
+    /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z0-9.-]+$/.test(value) &&
+    !value.includes("..") && value.indexOf(".", at + 1) > at + 1 && !value.endsWith(".");
+};
 
 function App() {
   const [messages, setMessages] = useState([]);
@@ -18,6 +28,10 @@ function App() {
   const [activeChat, setActiveChat] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [confirmRecoveryPassword, setConfirmRecoveryPassword] = useState("");
+  const [authNotice, setAuthNotice] = useState("");
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [deletedUsers, setDeletedUsers] = useState([]);
   const [showChangePass, setShowChangePass] = useState(false);
@@ -31,16 +45,41 @@ function App() {
   const [otp, setOtp] = useState("");
   const [profile, setProfile] = useState({});
   const [showSecurity, setShowSecurity] = useState(false);
-  const [recovering, setRecovering] = useState(false);
+  const [authMode, setAuthMode] = useState("login");
   const [recoveryCode, setRecoveryCode] = useState("");
   const [recoveryPassword, setRecoveryPassword] = useState("");
   const [email, setEmail] = useState("");
-  const [emailAvailable, setEmailAvailable] = useState(false);
-  useEffect(()=>{
-    const abort=new AbortController();
-    api("/auth/config",{signal:abort.signal}).then(async res=>{if(res.ok && !abort.signal.aborted)setEmailAvailable(Boolean((await res.json()).emailAvailable));}).catch(()=>{});
-    return ()=>abort.abort();
-  },[]);
+  const [config, setConfig] = useState(null);
+  const [configError, setConfigError] = useState(false);
+  const [configAttempt, setConfigAttempt] = useState(0);
+  const emailAvailable = config?.emailAvailable === true;
+  // Older backends require 12. The current server advertises its policy.
+  const minPassword = config?.minPasswordLength ?? 12;
+  useEffect(() => {
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 90000);
+    let active = true;
+    setConfig(null); setConfigError(false);
+    (async () => {
+      try {
+        const res = await api("/auth/config", { signal: abort.signal });
+        if (!res.ok) throw Error("Configuration unavailable");
+        const data = await res.json();
+        if (typeof data.emailAvailable !== "boolean") throw Error("Invalid configuration");
+        if (active) setConfig({
+          emailAvailable: data.emailAvailable,
+          minPasswordLength: Number.isInteger(data.minPasswordLength) && data.minPasswordLength >= 6 && data.minPasswordLength <= 1024 ? data.minPasswordLength : 12,
+        });
+      } catch { if (active) setConfigError(true); }
+      finally { clearTimeout(timeout); }
+    })();
+    return () => { active = false; abort.abort(); clearTimeout(timeout); };
+  }, [configAttempt]);
+  const switchAuthMode = mode => {
+    setAuthMode(mode); setAuthError(""); setAuthNotice("");
+    setPassword(""); setConfirmPassword(""); setOtp("");
+    setRecoveryCode(""); setRecoveryPassword(""); setConfirmRecoveryPassword("");
+  };
   const [emailLink, setEmailLink] = useState(()=>{
     const fragment=new URLSearchParams(window.location.hash.slice(1));
     for(const kind of ["verify-email","reset-email"]){const token=fragment.get(kind);if(token && /^[a-f0-9]{64}$/.test(token))return {kind,token};}
@@ -70,12 +109,12 @@ function App() {
       wsRef.current = null;
     }
     setIsLoggedIn(false);
-    setOtp(""); setProfile({}); setShowSecurity(false); setRecovering(false);
-    setRecoveryCode(""); setRecoveryPassword(""); setEmail(""); setEmailLink(null);
+    setOtp(""); setProfile({}); setShowSecurity(false); setAuthMode("login"); setAuthNotice("");
+    setRecoveryCode(""); setRecoveryPassword(""); setConfirmRecoveryPassword(""); setEmail(""); setEmailLink(null);
     setUsername("");
-    setPassword("");
+    setPassword(""); setConfirmPassword("");
     setOldPassword("");
-    setNewPassword("");
+    setNewPassword(""); setConfirmNewPassword("");
     setDeletePassword("");
     setOnlineUsers([]);
     setContacts([]);
@@ -104,6 +143,8 @@ function App() {
 
   const handleLogin = async () => {
     if (authBusy) return;
+    setAuthNotice("");
+    if (!username || !password) { setAuthError("Enter your username and password."); return; }
     setAuthBusy(true);
     setAuthError("");
     try {
@@ -134,22 +175,24 @@ function App() {
 
   const handleRegister = async () => {
     if (authBusy) return;
-    setAuthBusy(true);
-    setAuthError("");
+    setAuthNotice("");
+    if (!config) { setAuthError("Registration settings are unavailable. Retry first."); return; }
+    if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(username)) { setAuthError("Use 1–64 letters, digits, periods, underscores or hyphens for your username."); return; }
+    if (emailAvailable && !validRegistrationEmail(email.trim())) { setAuthError("Enter a valid email address."); return; }
+    if (!validNewPassword(password, minPassword)) { setAuthError(`Use at least ${minPassword} characters and no more than 1024 UTF-8 bytes.`); return; }
+    if (password !== confirmPassword) { setAuthError("Passwords do not match."); return; }
+    setAuthBusy(true); setAuthError("");
     try {
-      const res = await api("/register", { body: { username, password, ...(email ? { email } : {}) } });
+      const res = await api("/register", { body: { username, password, ...(emailAvailable ? { email: email.trim() } : {}) } });
       if (!res.ok) {
         setAuthError(await responseError(res, "Registration failed"));
         return;
       }
-      const registration = await res.text();
-      alert(registration.includes("Verification required") ? "Check your inbox for a verification link. If needed, resend verification using your username, password and email." : "Registered! Now login.");
+      switchAuthMode(emailAvailable ? "resend" : "login");
+      setAuthNotice(emailAvailable ? "Account created. Check your inbox for a verification link before signing in. You can resend it below if needed." : "Account created. Sign in with your username and password.");
     } catch {
       setAuthError("Unable to reach the server. Please try again.");
-    } finally {
-      setPassword("");
-      setAuthBusy(false);
-    }
+    } finally { setAuthBusy(false); }
   };
 
   const handleLogout = async () => {
@@ -186,10 +229,12 @@ function App() {
   };
 
   const handleChangePassword = async () => {
-    if (!oldPassword || newPassword.length < 12 || authBusy) {
-      alert("Enter your current password and a new password with at least 12 characters.");
+    if (authBusy) return;
+    if (!oldPassword || !validNewPassword(newPassword, minPassword)) {
+      alert(`Enter your current password and a new password with at least ${minPassword} characters (maximum 1024 UTF-8 bytes).`);
       return;
     }
+    if (newPassword !== confirmNewPassword) { alert("Passwords do not match."); return; }
     setAuthBusy(true);
     try {
       const res = await api("/changePassword", { body: { oldPassword, newPassword, ...(otp ? { otp } : {}) } });
@@ -202,34 +247,43 @@ function App() {
       alert("Unable to reach the server. Check your connection.");
     } finally {
       setOldPassword("");
-      setNewPassword(""); setOtp("");
+      setNewPassword(""); setConfirmNewPassword(""); setOtp("");
       setAuthBusy(false);
     }
   };
 
   const handleRecovery = async () => {
     if (authBusy) return;
+    if (!username || !recoveryCode.trim()) { setAuthError("Enter your username and recovery code."); return; }
+    if (!validNewPassword(recoveryPassword, minPassword)) { setAuthError(`Use at least ${minPassword} characters (maximum 1024 UTF-8 bytes).`); return; }
+    if (recoveryPassword !== confirmRecoveryPassword) { setAuthError("Passwords do not match."); return; }
     setAuthBusy(true); setAuthError("");
     try {
       const res = await api("/recovery/reset", {body:{username,recoveryCode:recoveryCode.trim(),newPassword:recoveryPassword}});
       if(!res.ok) {setAuthError(await responseError(res,"Recovery failed"));return;}
       clearSession(); notifySessionChange(); alert("Password reset. Sign in and create a new recovery code; re-enable MFA if needed.");
     } catch {setAuthError("Unable to reach the server. Please try again.");}
-    finally {setRecoveryCode("");setRecoveryPassword("");setAuthBusy(false);}
+    finally {setRecoveryCode("");setRecoveryPassword("");setConfirmRecoveryPassword("");setAuthBusy(false);}
   };
 
   const handleEmailRequest = async (kind) => {
     if(authBusy)return;
+    setAuthNotice("");
+    if (!username || (kind === "resend" && (!password || !validRegistrationEmail(email.trim())))) {
+      setAuthError("Enter your username" + (kind === "resend" ? ", password and valid email address." : ".")); return;
+    }
     setAuthBusy(true);setAuthError("");
     try {
-      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email}}) : await api("/email/reset/request",{body:{username}});
+      const res=kind==="resend" ? await api("/email/resend",{body:{username,password,email:email.trim()}}) : await api("/email/reset/request",{body:{username}});
       if(!res.ok){setAuthError(await responseError(res,"Email request failed"));return;}
-      alert(kind==="resend" ? "Verification requested. Check your inbox." : "If your account has a verified email, a reset link will be sent.");
+      setAuthNotice(kind==="resend" ? "Verification requested. Check your inbox." : "If your account has a verified email, a reset link will be sent.");
     } catch {setAuthError("Unable to reach the server. Try again.");}
     finally {setPassword("");setAuthBusy(false);}
   };
   const handleEmailLink = async () => {
     if(authBusy || !emailLink)return;
+    if (emailLink.kind === "reset-email" && !validNewPassword(recoveryPassword, minPassword)) { setAuthError(`Use at least ${minPassword} characters (maximum 1024 UTF-8 bytes).`); return; }
+    if (emailLink.kind === "reset-email" && recoveryPassword !== confirmRecoveryPassword) { setAuthError("Passwords do not match."); return; }
     setAuthBusy(true);setAuthError("");
     try {
       const verify=emailLink.kind==="verify-email";
@@ -238,7 +292,7 @@ function App() {
       if(!verify){clearSession();notifySessionChange();}else if(isLoggedIn){const me=await api("/me");if(me.ok)setProfile(await me.json());}
       setEmailLink(null);alert(verify?"Email verified. You can sign in.":"Password reset. Sign in with your new password and authenticator code if enabled.");
     } catch {setAuthError("Unable to reach the server. Try again.");}
-    finally {setRecoveryPassword("");setAuthBusy(false);}
+    finally {setRecoveryPassword("");setConfirmRecoveryPassword("");setAuthBusy(false);}
   };
 
   const safeMessages = useMemo(() => {
@@ -623,55 +677,69 @@ function App() {
     setText("");
   };
   if (authLoading) return <div role="status">Checking session…</div>;
-  if(emailLink) return <div style={{minHeight:"100vh",display:"grid",placeItems:"center",background:"#0f172a",color:"white"}}>
-    <div style={{padding:20,width:"min(340px,90vw)"}}><h2>{emailLink.kind==="verify-email"?"Verify your email":"Reset your password"}</h2>
-    {emailLink.kind==="reset-email" && <input type="password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)} />}
-    {authError && <p role="alert">{authError}</p>}
-    <button disabled={authBusy || (emailLink.kind==="reset-email" && recoveryPassword.length<12)} onClick={handleEmailLink}>{emailLink.kind==="verify-email"?"Verify email":"Reset password"}</button>
-    <button disabled={authBusy} onClick={()=>{setEmailLink(null);setRecoveryPassword("");setAuthError("");}}>Cancel</button></div>
-  </div>;
+  const configFeedback = !config && <p role="status">{configError ? "Registration settings could not be loaded." : "Connecting to NexTalk… This may take a moment."}
+    {configError && <button type="button" className="link" onClick={() => setConfigAttempt(attempt => attempt + 1)}>Retry</button>}</p>;
+  if (emailLink) return <main className="auth-page"><section className="auth-card">
+    <p className="brand">NexTalk</p>
+    <h2>{emailLink.kind==="verify-email" ? "Verify your email" : "Reset your password"}</h2>
+    <form onSubmit={event => { event.preventDefault(); handleEmailLink(); }}>
+      {emailLink.kind==="reset-email" && <>
+        {configFeedback}
+        <label>New password<PasswordInput placeholder="New password" autoComplete="new-password" value={recoveryPassword} disabled={authBusy} onChange={e=>setRecoveryPassword(e.target.value)} /></label>
+        <label>Confirm new password<PasswordInput placeholder="Confirm new password" autoComplete="new-password" value={confirmRecoveryPassword} disabled={authBusy} onChange={e=>setConfirmRecoveryPassword(e.target.value)} /></label>
+        <p className="helper">At least {minPassword} characters. A longer password is safer.</p>
+      </>}
+      {authError && <p role="alert">{authError}</p>}
+      <button className="primary" disabled={authBusy || (emailLink.kind==="reset-email" && !config)}>{emailLink.kind==="verify-email"?"Verify email":"Reset password"}</button>
+      <button type="button" disabled={authBusy} onClick={()=>{setEmailLink(null);setRecoveryPassword("");setConfirmRecoveryPassword("");setAuthError("");}}>Cancel</button>
+    </form>
+  </section></main>;
   if (!isLoggedIn) {
-    return (
-      <div
-        style={{
-          height: "100vh",
-          display: "flex",
-          justifyContent: "center",
-          alignItems: "center",
-          background: "#0f172a",
-          color: "white",
-          flexDirection: "column",
-          gap: "10px",
-        }}
-      >
-        <h2>{recovering ? "Recover account" : "Login"}</h2>
-
-        <input
-          placeholder="Username"
-          autoComplete="username"
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          style={{ padding: "10px", borderRadius: "6px" }}
-        />
-
+    const registering = authMode === "register";
+    const recovering = authMode === "recovery";
+    const resending = authMode === "resend";
+    return <main className="auth-page"><section className="auth-card">
+      <p className="brand">NexTalk</p>
+      <h2>{recovering ? "Recover account" : registering ? "Create account" : resending ? "Resend verification" : "Login"}</h2>
+      {(registering || resending || recovering) && configFeedback}
+      {authNotice && <p role="status">{authNotice}</p>}
+      <form noValidate onSubmit={event => {
+        event.preventDefault();
+        if (registering) handleRegister();
+        else if (recovering) handleRecovery();
+        else if (resending) handleEmailRequest("resend");
+        else handleLogin();
+      }}>
+        <label>Username<input placeholder="Username" autoComplete="username" value={username} disabled={authBusy} onChange={e=>setUsername(e.target.value)} /></label>
         {recovering ? <>
-          <input type="password" aria-label="Recovery code" placeholder="Recovery code" autoComplete="off" value={recoveryCode} onChange={e=>setRecoveryCode(e.target.value)} />
-          <input type="password" aria-label="Recovery new password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} onChange={e=>setRecoveryPassword(e.target.value)} />
-          <p>Your saved one-time recovery code resets the password and disables MFA.</p>
-          <button disabled={authBusy || recoveryPassword.length<12 || !recoveryCode} onClick={handleRecovery}>Reset password</button>
-          {emailAvailable && <button disabled={authBusy || !username} onClick={()=>handleEmailRequest("reset")}>Send email reset link</button>}
+          {emailAvailable && <><button type="button" disabled={authBusy || !username} onClick={()=>handleEmailRequest("reset")}>Send email reset link</button><p className="helper">Or use your saved one-time recovery code.</p></>}
+          <label>Recovery code<PasswordInput aria-label="Recovery code" placeholder="Recovery code" autoComplete="off" value={recoveryCode} disabled={authBusy} onChange={e=>setRecoveryCode(e.target.value)} /></label>
+          <label>New password<PasswordInput aria-label="Recovery new password" placeholder="New password" autoComplete="new-password" value={recoveryPassword} disabled={authBusy} onChange={e=>setRecoveryPassword(e.target.value)} /></label>
+          <label>Confirm new password<PasswordInput placeholder="Confirm new password" autoComplete="new-password" value={confirmRecoveryPassword} disabled={authBusy} onChange={e=>setConfirmRecoveryPassword(e.target.value)} /></label>
+          <p className="helper">At least {minPassword} characters. Using a recovery code also disables MFA.</p>
         </> : <>
-          <input type="password" placeholder="Password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} style={{padding:"10px",borderRadius:"6px"}} />
-          <input inputMode="numeric" placeholder="Authenticator code (if enabled)" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} style={{padding:"10px",borderRadius:"6px"}} />
-          <button disabled={authBusy} onClick={handleLogin}>Login</button>
-          {emailAvailable && <input type="email" placeholder="Email for registration" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} style={{padding:"10px",borderRadius:"6px"}} />}
-          <button disabled={authBusy} onClick={handleRegister}>Register</button>
-          {emailAvailable && <button disabled={authBusy || !username || !password || !email} onClick={()=>handleEmailRequest("resend")}>Resend email verification</button>}
+          {(registering || resending) && emailAvailable && <label>Email address<input type="email" placeholder="Email address" autoComplete="email" value={email} disabled={authBusy} onChange={e=>setEmail(e.target.value)} /></label>}
+          <label>Password<PasswordInput key={authMode} placeholder="Password" autoComplete={registering?"new-password":"current-password"} value={password} disabled={authBusy} onChange={e=>setPassword(e.target.value)} /></label>
+          {registering && <>
+            <label>Confirm password<PasswordInput placeholder="Confirm password" autoComplete="new-password" value={confirmPassword} disabled={authBusy} onChange={e=>setConfirmPassword(e.target.value)} /></label>
+            <p className="helper">At least {minPassword} characters. A longer password is safer.</p>
+          </>}
+          {!registering && !resending && <label>Authenticator code (if enabled)<input inputMode="numeric" placeholder="6-digit code" autoComplete="one-time-code" maxLength={6} value={otp} disabled={authBusy} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} /></label>}
         </>}
-        {authError && <div role="alert">{authError}</div>}
-        <button disabled={authBusy} onClick={()=>{setRecovering(!recovering);setAuthError("");setPassword("");setOtp("");setRecoveryCode("");setRecoveryPassword("");}}>{recovering ? "Back to login" : "Forgot password?"}</button>
-      </div>
-    );
+        {authError && <p role="alert">{authError}</p>}
+        <button className="primary" disabled={authBusy || ((registering || resending || recovering) && !config)}>
+          {authBusy ? "Please wait…" : registering ? "Register" : recovering ? "Reset password" : resending ? "Resend email verification" : "Login"}
+        </button>
+      </form>
+      {authMode==="login" ? <>
+        <button type="button" disabled={authBusy} onClick={()=>switchAuthMode("register")}>Create account</button>
+        <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("recovery")}>Forgot password?</button>
+        {emailAvailable && <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("resend")}>Resend verification</button>}
+      </> : <>
+        <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("login")}>Back to login</button>
+        {registering && emailAvailable && <button type="button" className="link" disabled={authBusy} onClick={()=>switchAuthMode("resend")}>Resend verification</button>}
+      </>}
+    </section></main>;
   }
   const visibleMessages = safeMessages.filter((msg) =>
     msg && activeChat && (
@@ -1179,7 +1247,7 @@ function App() {
           <>
             {/* 🔹 Overlay */}
             <div
-              onClick={() => { setShowChangePass(false); setOldPassword(""); setNewPassword(""); }}
+              onClick={() => { setShowChangePass(false); setOldPassword(""); setNewPassword(""); setConfirmNewPassword(""); }}
               style={{
                 position: "fixed",
                 top: 0,
@@ -1208,37 +1276,31 @@ function App() {
             >
               <h4 style={{ marginBottom: "10px" }}>Change Password</h4>
 
-              <input
-                type="password"
+              <PasswordInput
                 placeholder="Old Password"
                 autoComplete="current-password"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
                 style={{
                   width: "100%",
-                  padding: "8px",
                   marginBottom: "8px",
-                  borderRadius: "6px",
-                  border: "none",
                 }}
               />
 
-              <input
-                type="password"
+              <PasswordInput
                 placeholder="New Password"
                 autoComplete="new-password"
-                minLength={12}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 style={{
                   width: "100%",
-                  padding: "8px",
                   marginBottom: "10px",
-                  borderRadius: "6px",
-                  border: "none",
                 }}
               />
 
+              <PasswordInput placeholder="Confirm new password" autoComplete="new-password" value={confirmNewPassword}
+                onChange={e=>setConfirmNewPassword(e.target.value)} style={{ width: "100%", marginBottom: 10 }} />
+              <p style={{fontSize:12}}>At least {minPassword} characters.</p>
               {profile.mfaEnabled && <input aria-label="Password change authenticator code" placeholder="6-digit authenticator code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} />}
               <button style={btnStyle} disabled={authBusy} onClick={handleChangePassword}>
                 Update Password
@@ -1253,9 +1315,9 @@ function App() {
             <div style={{ background: "#1e293b", padding: 20, borderRadius: 12, width: 280 }}>
               <h4>Delete account permanently?</h4>
               <p>Enter your current password. Your account and messages will be deleted.</p>
-              <input type="password" autoComplete="current-password" aria-label="Current password"
+              <PasswordInput autoComplete="current-password" aria-label="Current password"
                 value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)}
-                style={{ width: "100%", padding: 8, marginBottom: 12 }} />
+                style={{ width: "100%", marginBottom: 12 }} />
               {profile.mfaEnabled && <input aria-label="Deletion authenticator code" placeholder="6-digit authenticator code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} />}
               <button style={{ ...btnStyle, background: "#dc2626" }} disabled={authBusy || !deletePassword}
                 onClick={handleDeleteAccount}>Delete my account</button>

@@ -1,0 +1,51 @@
+.auth-page {
+  min-height: 100dvh;
+  background: #0f172a;
+  color: #f8fafc;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  box-sizing: border-box;
+}
+.auth-card {
+  width: min(100%, 390px);
+  box-sizing: border-box;
+  padding: 26px;
+  background: #1e293b;
+  border: 1px solid #334155;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.auth-card h2, .auth-card p { margin: 0; }
+.auth-card p { font-size: 14px; line-height: 1.5; color: #cbd5e1; }
+.auth-card .brand { font-size: 16px; font-weight: 700; color: #38bdf8; }
+.auth-card form { display: flex; flex-direction: column; gap: 12px; }
+.auth-card label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.auth-card input, .password-field input {
+  box-sizing: border-box; width: 100%; min-width: 0;
+  padding: 11px 12px; background: #f8fafc; color: #0f172a;
+  border: 1px solid #94a3b8; border-radius: 8px; font: inherit;
+}
+.password-field { position: relative; width: 100%; box-sizing: border-box; }
+.password-field input { padding-right: 46px; }
+.password-toggle {
+  position: absolute; top: 0; bottom: 0; right: 1px;
+  display: grid; place-items: center; width: 44px;
+  background: transparent; color: #334155; border: 0; border-radius: 8px;
+  cursor: pointer;
+}
+.password-toggle:disabled { opacity: .45; cursor: default; }
+.auth-card button:not(.password-toggle) {
+  border: 0; border-radius: 8px; padding: 11px 12px;
+  font: inherit; font-weight: 600; background: #334155; color: #f8fafc;
+  cursor: pointer;
+}
+.auth-card button.primary { background: #38bdf8; color: #082f49; }
+.auth-card button.link { background: transparent; color: #7dd3fc; padding: 4px; }
+.auth-card button:disabled { opacity: .55; cursor: default; }
+.auth-card [role="alert"] { padding: 10px; background: #7f1d1d; color: #fff; border-radius: 8px; font-size: 14px; }
+.auth-card [role="status"] { padding: 10px; background: #164e63; color: #ecfeff; border-radius: 8px; font-size: 14px; }
+.auth-card :focus-visible, .password-toggle:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.auth-card .helper { font-size: 12px; }
