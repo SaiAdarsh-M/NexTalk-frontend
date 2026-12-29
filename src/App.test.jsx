@@ -1,4 +1,4 @@
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import App from "./App.jsx";
 import { vi } from "vitest";
 
@@ -280,4 +280,117 @@ test("email recovery rejects blank usernames and explains unverified email witho
   expect(screen.queryByRole("status")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Check email send status" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Resend verification" })).toBeEnabled();
+});
+
+const chatMessage = (id, text, status = "sent", extra={}) => ({
+  id, sender:"alice", receiver:"bob", text, status, time:"2026-12-29T00:00:00Z", ...extra,
+});
+const emit = (socket, event) => act(() => socket.onmessage({data: JSON.stringify(event)}));
+
+test("authoritative socket snapshot overrides late initial HTTP history and contacts", async () => {
+  let resolveUsers, resolveMessages;
+  fetch.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if(path==="/auth/config")return result(200,{emailAvailable:false});
+    if(path==="/me")return result(200,{username:"alice"});
+    if(path==="/users")return new Promise(resolve=>{resolveUsers=resolve;});
+    if(path==="/messages")return new Promise(resolve=>{resolveMessages=resolve;});
+    if(path==="/setActiveChat")return result(204);
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await waitFor(()=>expect(sockets).toHaveLength(1));
+  await waitFor(()=>expect(resolveMessages).toBeTypeOf("function"));
+  const a=sockets[0];
+  act(()=>a.onopen());
+  emit(a,{type:"chat_snapshot",users:["alice","bob"],messages:[chatMessage("fresh","Current snapshot","seen")]});
+  await act(async()=>{
+    resolveUsers(result(200,["alice","stale-contact"]));
+    resolveMessages(result(200,[chatMessage("stale","Outdated history")]));
+  });
+  fireEvent.click(await screen.findByText("bob",{exact:true}));
+  expect(screen.getAllByText("Current snapshot").length).toBeGreaterThan(0);
+  expect(screen.queryByText("Outdated history")).not.toBeInTheDocument();
+  expect(screen.queryByText("stale-contact")).not.toBeInTheDocument();
+  expect(screen.getByLabelText("Seen")).toBeInTheDocument();
+  // Delivery and duplicate message events must never lower a read receipt.
+  emit(a,{type:"delivered",id:"fresh"});
+  emit(a,{type:"message",...chatMessage("fresh","Current snapshot","sent")});
+  expect(screen.getByLabelText("Seen")).toBeInTheDocument();
+  emit(a,{type:"new_user",user:"new-contact"});
+  expect(screen.getByText("new-contact",{exact:true})).toBeInTheDocument();
+});
+
+test("socket reconnect replaces history, catches missed messages and closes deleted contacts", async () => {
+  fetch.mockImplementation(async url => {
+    const path=new URL(url).pathname;
+    if(path==="/auth/config")return result(200,{emailAvailable:false});
+    if(path==="/me")return result(200,{username:"alice"});
+    if(path==="/users")return result(200,["alice","bob"]);
+    if(path==="/messages")return result(200,[]);
+    if(path==="/setActiveChat")return result(204);
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await waitFor(()=>expect(sockets).toHaveLength(1));
+  const a=sockets[0];
+  act(()=>a.onopen());
+  emit(a,{type:"chat_snapshot",users:["alice","bob"],messages:[chatMessage("old","Old message")]});
+  fireEvent.click(await screen.findByText("bob",{exact:true}));
+  expect(screen.getAllByText("Old message").length).toBeGreaterThan(0);
+  emit(a,{type:"delivered",id:"old"});
+  expect(screen.getByLabelText("Delivered")).toBeInTheDocument();
+  a.readyState=3;
+  await act(async()=>{await a.onclose();});
+  expect(screen.getByText("Reconnecting…")).toBeInTheDocument();
+  const input=screen.getByPlaceholderText("Type a message");
+  fireEvent.change(input,{target:{value:"Keep my draft"}});
+  fireEvent.click(screen.getByRole("button",{name:"Send message"}));
+  expect(input).toHaveValue("Keep my draft");
+  await waitFor(()=>expect(sockets).toHaveLength(2),{timeout:3000});
+  const b=sockets[1];
+  act(()=>b.onopen());
+  const offline=chatMessage("missed","Missed message","delivered",{sender:"bob",receiver:"alice"});
+  emit(b,{type:"chat_snapshot",users:["alice","bob","carol"],messages:[offline]});
+  expect(screen.queryByText("Old message")).not.toBeInTheDocument();
+  expect(screen.getAllByText("Missed message").length).toBeGreaterThan(0);
+  expect(screen.getByText("carol",{exact:true})).toBeInTheDocument();
+  await waitFor(()=>expect(b.send).toHaveBeenCalledWith(JSON.stringify({type:"seen",id:"missed"})));
+  // A single visible-message effect should send the receipt once.
+  expect(b.send.mock.calls.filter(([payload])=>JSON.parse(payload).type==="seen")).toHaveLength(1);
+  fireEvent.keyDown(input,{key:"Enter"});
+  expect(b.send).toHaveBeenCalledWith(JSON.stringify({type:"message",receiver:"bob",text:"Keep my draft"}));
+  expect(input).toHaveValue("");
+  fireEvent.click(screen.getByLabelText("Back to contacts"));
+  expect(screen.getByText("Select a chat to start messaging")).toBeInTheDocument();
+  expect(input).toBeDisabled();
+  fireEvent.click(screen.getByText("bob",{exact:true}));
+  emit(b,{type:"chat_snapshot",users:["alice","carol"],messages:[]});
+  expect(screen.getByText("Select a chat to start messaging")).toBeInTheDocument();
+  expect(screen.queryByText("bob",{exact:true})).not.toBeInTheDocument();
+});
+
+test("reloaded deleted message cannot be deleted globally again or counted unread", async () => {
+  fetch.mockImplementation(async url=>{
+    const path=new URL(url).pathname;
+    if(path==="/auth/config")return result(200,{emailAvailable:false});
+    if(path==="/me")return result(200,{username:"alice"});
+    if(path==="/users")return result(200,["alice","bob"]);
+    if(path==="/messages")return result(200,[]);
+    if(path==="/setActiveChat")return result(204);
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await waitFor(()=>expect(sockets).toHaveLength(1));
+  const a=sockets[0];
+  act(()=>a.onopen());
+  emit(a,{type:"chat_snapshot",users:["alice","bob"],messages:[
+    chatMessage("deleted","This message was deleted","delivered",{deleted:true}),
+  ]});
+  fireEvent.click(await screen.findByText("bob",{exact:true}));
+  const bubble=screen.getAllByText("This message was deleted").find(el=>el.closest(".chat-bubble"));
+  expect(bubble).toBeTruthy();
+  fireEvent.contextMenu(bubble);
+  expect(screen.getByText("Delete for me")).toBeInTheDocument();
+  expect(screen.queryByText("Delete for everyone")).not.toBeInTheDocument();
 });
