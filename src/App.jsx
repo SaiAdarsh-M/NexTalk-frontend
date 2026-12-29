@@ -3,6 +3,7 @@ import { api, responseError, socketURL, readMailReceipt, pollMailStatus, mailSta
 import { useMemo } from "react";
 import SecurityPanel from "./SecurityPanel.jsx";
 import PasswordInput from "./PasswordInput.jsx";
+import "./chat.css";
 
 const validNewPassword = (value, minimum) =>
   Array.from(value).length >= minimum && new TextEncoder().encode(value).length <= 1024 && !value.includes("\0");
@@ -27,6 +28,7 @@ function App() {
   const activeChatRef = useRef(null);
   const [activeChat, setActiveChat] = useState(null);
   const [onlineUsers, setOnlineUsers] = useState([]);
+  const [connectionState, setConnectionState] = useState("connecting");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
@@ -88,6 +90,8 @@ function App() {
   });
   useEffect(()=>{if(emailLink)window.history.replaceState(null,"",window.location.pathname+window.location.search);},[emailLink]);
   const generation = useRef(0);
+  // A socket snapshot is ordered with live events; older HTTP fetches must not overwrite it.
+  const snapshotGeneration = useRef(-1);
   const authChannel = useRef(null);
   const btnStyle = {
     width: "100%",
@@ -118,6 +122,7 @@ function App() {
     setNewPassword(""); setConfirmNewPassword("");
     setDeletePassword("");
     setOnlineUsers([]);
+    setConnectionState("connecting");
     setContacts([]);
     setMessages([]);
     setActiveChat(null);
@@ -348,7 +353,7 @@ function App() {
   const getUnreadCount = (user) => {
     return messages.filter(
       (m) =>
-        m.sender === user && m.receiver === username && m.status !== "seen",
+        m.sender === user && m.receiver === username && m.status !== "seen" && !m.deleted,
     ).length;
   };
 
@@ -410,7 +415,7 @@ function App() {
         if (res.status === 401) { clearSession(); return; }
         if (!res.ok) return;
         const values = await res.json();
-        if (!abort.signal.aborted && current === generation.current && Array.isArray(values)) {
+        if (!abort.signal.aborted && current === generation.current && snapshotGeneration.current !== current && Array.isArray(values)) {
           setter(values);
         }
       } catch { /* retries on reconnect / next login */ }
@@ -504,12 +509,32 @@ function App() {
       if (stopped || current !== generation.current) return;
       ws = new WebSocket(socketURL());
       wsRef.current = ws;
-      ws.onopen = () => { attempts = 0; };
+      ws.onopen = () => {
+        if (stopped || current !== generation.current) return;
+        attempts = 0; setConnectionState("connected");
+      };
       ws.onmessage = (event) => {
         if (stopped || current !== generation.current) return;
         let data;
         try { data = JSON.parse(event.data); } catch { return; }
         if (data.type === "error") { alert(data.error || "Request rejected"); return; }
+
+        if (data.type === "chat_snapshot") {
+          if (!Array.isArray(data.users) || !Array.isArray(data.messages)) return;
+          snapshotGeneration.current = current;
+          setContacts(data.users);
+          setMessages(data.messages);
+          setDeletedUsers([]);
+          setActiveChat(peer => data.users.includes(peer) ? peer : null);
+          setMenu(null);
+          return;
+        }
+
+        if (data.type === "delivered") {
+          setMessages(prev => prev.map(msg => msg.id === data.id && msg.status === "sent"
+            ? { ...msg, status: "delivered" } : msg));
+          return;
+        }
 
         if (data.type === "online_list") {
           setOnlineUsers(Array.isArray(data.users) ? data.users : []);
@@ -579,7 +604,8 @@ function App() {
             const exists = safePrev.find((msg) => msg.id === data.id);
 
             if (exists) {
-              if (exists.status === data.status) return prev;
+              if (exists.status === data.status || exists.status === "seen" ||
+                  (exists.status === "delivered" && data.status === "sent")) return prev;
 
               return safePrev.map((msg) =>
                 msg.id === data.id ? { ...msg, status: data.status } : msg,
@@ -589,20 +615,7 @@ function App() {
             return [...safePrev, data];
           });
 
-          // Mark as seen only when the conversation is actually open.
-          if (
-            data.sender !== username && data.sender === activeChatRef.current &&
-            data.receiver === username && data.status === "delivered" &&
-            wsRef.current?.readyState === WebSocket.OPEN
-          ) {
-            wsRef.current.send(
-              JSON.stringify({
-                type: "seen",
-                id: data.id,
-              }),
-            );
-          }
-
+          // The conversation effect sends one read receipt for newly visible messages.
           return;
         }
 
@@ -636,6 +649,7 @@ function App() {
         // ✅ NEW USER
         if (data.type === "new_user") {
           if (!data.user) return;
+          setDeletedUsers(prev => prev.filter(user => user !== data.user));
 
           setContacts((prev) => {
             if (prev.includes(data.user)) return prev;
@@ -658,6 +672,9 @@ function App() {
       ws.onerror = () => { /* onclose handles session verification */ };
       ws.onclose = async () => {
         if (stopped || current !== generation.current) return;
+        setConnectionState("reconnecting");
+        setOnlineUsers([]);
+        setTypingUser("");
         try {
           const res = await api("/me");
           if (stopped || current !== generation.current) return;
@@ -683,7 +700,10 @@ function App() {
 
   // ✅ Send message via WebSocket
   const sendMessage = () => {
-    if (!text || !activeChat || !isLoggedIn) return;
+    if (!text.trim() || !activeChat || !isLoggedIn) return;
+    if (new TextEncoder().encode(text).length > 4096) {
+      alert("Message is too long. Use at most 4096 UTF-8 bytes."); return;
+    }
 
     // ✅ check connection
     if (!wsRef.current || wsRef.current.readyState !== 1) {
@@ -779,17 +799,17 @@ function App() {
 
 
   return (
-    <div
+    <div className={`chat-shell${activeChat ? " chat-open" : ""}`}
       style={{
         display: "flex",
-        height: "100vh",
+        height: "100dvh",
         background: "#0f172a",
         color: "white",
         fontFamily: "Arial",
         position: "relative",
       }}
     >
-      <div
+      <div className="chat-contacts"
         style={{
           width: "22%",
           maxWidth: "260px",
@@ -881,7 +901,7 @@ function App() {
           ))}
       </div>
 
-      <div
+      <div className="chat-panel"
         style={{
           flex: 1,
           display: "flex",
@@ -890,7 +910,7 @@ function App() {
         }}
       >
         {/* Header */}
-        <div
+        <div className="chat-header"
           style={{
             background: "#1e293b",
             borderBottom: "1px solid #334155",
@@ -900,6 +920,7 @@ function App() {
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+            <button type="button" className="chat-back" aria-label="Back to contacts" onClick={() => {setActiveChat(null);setMenu(null);}}>←</button>
             {/* Avatar */}
             <div
               style={{
@@ -939,16 +960,16 @@ function App() {
               </div>
 
               <div style={{ fontSize: "12px", opacity: 0.7 }}>
-                {onlineUsers.includes(activeChat)
-                  ? "Online"
-                  : "Offline"}
+                {connectionState !== "connected"
+                  ? connectionState === "connecting" ? "Connecting…" : "Reconnecting…"
+                  : onlineUsers.includes(activeChat) ? "Online" : "Offline"}
               </div>
             </div>
           </div>
         </div>
 
         {/* Chat Area */}
-        <div
+        <div className="chat-history"
           style={{
             flex: 1,
             overflowY: "auto",
@@ -1032,6 +1053,7 @@ function App() {
 
                     {/* 💬 Message Bubble */}
                     <div
+                      className="chat-bubble"
                       onContextMenu={(e) => {
                         e.preventDefault();
 
@@ -1101,7 +1123,7 @@ function App() {
                         >
                           {/* SENT */}
                           {msg.status === "sent" && (
-                            <span
+                            <span aria-label="Sent" title="Sent"
                               style={{
                                 opacity: 0.4,
                                 color: "#cbd5f5",
@@ -1114,7 +1136,7 @@ function App() {
 
                           {/* DELIVERED */}
                           {msg.status === "delivered" && (
-                            <span
+                            <span aria-label="Delivered" title="Delivered"
                               style={{
                                 color: "#94a3b8",
                                 opacity: 0.6,
@@ -1127,7 +1149,7 @@ function App() {
 
                           {/* SEEN (GLOW + POP 🔥) */}
                           {msg.status === "seen" && (
-                            <span
+                            <span aria-label="Seen" title="Seen"
                               key={msg.id + msg.status}
                               style={{
                                 color: "#38bdf8",
@@ -1153,7 +1175,7 @@ function App() {
         </div>
 
         {/* 🔴 SETTINGS BUTTON */}
-        <div
+        <div className="chat-profile-button"
           onClick={(e) => {
             e.stopPropagation();
             setShowSettings((prev) => !prev);
@@ -1369,7 +1391,7 @@ function App() {
           </div>
         )}
         {/* Input Area */}
-        <div
+        <div className="chat-composer"
           style={{
             display: "flex",
             background: "#1e293b",
@@ -1399,6 +1421,8 @@ function App() {
                 );
               }
             }}
+            onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); sendMessage(); } }}
+            disabled={!activeChat}
             placeholder="Type a message"
             style={{
               flex: 1,
@@ -1410,7 +1434,7 @@ function App() {
               outline: "none",
             }}
           />
-          <button
+          <button aria-label="Send message" disabled={!activeChat || !text.trim()}
             onClick={sendMessage}
             style={{
               marginLeft: "10px",
@@ -1469,7 +1493,7 @@ function App() {
             </div>
 
             {/* ✅ ONLY IF OWNER */}
-            {menu.msg.sender === username && (
+            {menu.msg.sender === username && !menu.msg.deleted && (
               <div
                 style={{
                   padding: "8px 12px",

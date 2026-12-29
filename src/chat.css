@@ -1,0 +1,36 @@
+.chat-shell { overflow: hidden; }
+.chat-contacts {
+  flex-shrink: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding-bottom: 90px;
+  box-sizing: border-box;
+}
+.chat-panel, .chat-history { min-height: 0; min-width: 0; }
+.chat-bubble { min-width: 0; overflow-wrap: anywhere; }
+.chat-composer input { min-width: 0; }
+.chat-composer button { flex-shrink: 0; }
+.chat-composer button:disabled { opacity: .5; cursor: default !important; }
+.chat-back {
+  display: none;
+  color: white;
+  background: transparent;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 18px;
+  cursor: pointer;
+}
+/* A narrow screen shows one usable pane instead of squeezing two columns. */
+@media (max-width: 600px) {
+  .chat-shell { flex-direction: column; }
+  .chat-contacts { width: 100% !important; max-width: none !important; flex: 1; }
+  .chat-shell:not(.chat-open) .chat-panel { flex: 0 0 76px !important; }
+  .chat-shell:not(.chat-open) .chat-header,
+  .chat-shell:not(.chat-open) .chat-history,
+  .chat-shell:not(.chat-open) .chat-composer { display: none !important; }
+  .chat-shell.chat-open .chat-contacts,
+  .chat-shell.chat-open .chat-profile-button { display: none !important; }
+  .chat-shell.chat-open .chat-back { display: inline-flex; }
+  .chat-bubble { max-width: 80% !important; }
+}
