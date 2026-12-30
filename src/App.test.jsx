@@ -394,3 +394,80 @@ test("reloaded deleted message cannot be deleted globally again or counted unrea
   expect(screen.getByText("Delete for me")).toBeInTheDocument();
   expect(screen.queryByText("Delete for everyone")).not.toBeInTheDocument();
 });
+
+async function openWorkspace(messages = []) {
+  fetch.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === "/auth/config") return result(200, { emailAvailable: false, minPasswordLength: 6 });
+    if (path === "/me") return result(200, { username: "alice", emailAvailable: false, mfaAvailable: false });
+    if (path === "/users") return result(200, ["alice", "bob", "carol", "dave"]);
+    if (path === "/messages") return result(200, messages);
+    if (path === "/setActiveChat") return result(204);
+    throw Error("Unexpected endpoint");
+  });
+  render(<App />);
+  await waitFor(() => expect(sockets).toHaveLength(1));
+  const socket = sockets[0];
+  act(() => socket.onopen());
+  emit(socket, { type: "chat_snapshot", users: ["alice", "bob", "carol", "dave"], messages });
+  emit(socket, { type: "online_list", users: ["alice", "bob"] });
+  return socket;
+}
+
+test("contact search and unread/online filters show only matching contacts", async () => {
+  await openWorkspace([chatMessage("unread", "Unread note", "delivered", { sender: "carol", receiver: "alice" })]);
+  expect(screen.getByRole("button", { name: /Chat with carol, 1 unread/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Chat with alice/ })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search contacts" }), { target: { value: "BO" } });
+  expect(screen.getByRole("button", { name: "Chat with bob" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Chat with carol/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Unread/ }));
+  expect(screen.getByRole("button", { name: /Chat with carol/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Chat with bob" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Online" }));
+  expect(screen.getByRole("button", { name: "Chat with bob" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Chat with carol/ })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "All" }));
+  expect(screen.getByRole("button", { name: "Chat with dave" })).toBeInTheDocument();
+});
+
+test("theme preference is stored locally without changing authentication, and account controls are accessible", async () => {
+  await openWorkspace();
+  const shell = document.querySelector(".chat-shell");
+  expect(shell).toHaveAttribute("data-theme", "dark");
+  fireEvent.click(screen.getByRole("button", { name: "Switch to light theme" }));
+  expect(shell).toHaveAttribute("data-theme", "light");
+  expect(window.localStorage.getItem("nextalk-theme")).toBe("light");
+  expect(window.localStorage.getItem("user")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Account settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+  const dialog = screen.getByRole("dialog", { name: "Change password" });
+  fireEvent.change(screen.getByPlaceholderText("Old Password"), { target: { value: "temporary" } });
+  fireEvent.keyDown(dialog, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Account settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+  expect(screen.getByPlaceholderText("Old Password")).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Close change password" }));
+  fireEvent.click(screen.getByRole("button", { name: "Account settings" }));
+  fireEvent.click(screen.getByRole("button", { name: "Account security" }));
+  expect(screen.getByRole("dialog", { name: "Account security" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close account security" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("visible message options work with keyboard and preserve existing delete payloads", async () => {
+  const socket = await openWorkspace([chatMessage("owned", "An owned message", "seen")]);
+  fireEvent.click(screen.getByRole("button", { name: "Chat with bob" }));
+  const options = await screen.findByRole("button", { name: "Message options" });
+  fireEvent.click(options);
+  expect(screen.getByRole("button", { name: "Delete for everyone" })).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByRole("button", { name: "Delete for everyone" }), { key: "Escape" });
+  expect(screen.queryByRole("button", { name: "Delete for everyone" })).not.toBeInTheDocument();
+  expect(options).toHaveFocus();
+  fireEvent.click(options);
+  fireEvent.click(screen.getByRole("button", { name: "Delete for me" }));
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "delete_for_me", id: "owned" }));
+  expect(screen.queryByRole("button", { name: "Delete for everyone" })).not.toBeInTheDocument();
+});
