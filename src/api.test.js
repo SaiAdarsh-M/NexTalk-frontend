@@ -10,7 +10,8 @@ test("keeps the existing Render API environment variable working", async () => {
   vi.stubEnv("REACT_APP_API_URL", "https://old-api.example/");
   const { API_URL, socketURL } = await import("./api.js");
   expect(API_URL).toBe("https://old-api.example");
-  expect(socketURL()).toBe("wss://old-api.example/ws");
+  expect(socketURL()).toBe("wss://old-api.example/ws?history=paged");
+  expect([...new URL(socketURL()).searchParams.keys()]).toEqual(["history"]);
 });
 
 test("prefers the new Vite API environment variable when both are set", async () => {
