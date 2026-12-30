@@ -64,3 +64,15 @@ Email recovery requires only the username. The backend sends only to the stored 
 ## Chat reliability
 
 The frontend consumes the backend's ordered `chat_snapshot` on each WebSocket connection to restore missed history and contact changes. Older in-flight HTTP responses cannot overwrite the snapshot. Duplicate message events cannot downgrade read/delivery receipts, and reloaded deleted messages retain their deletion state. The chat screen distinguishes connecting/reconnecting from offline contacts; narrow layouts use a contacts view and a separate chat view with a back button. Enter sends a message, blank/oversized messages are rejected, and an unavailable connection keeps the draft. Tests simulate reconnects, late HTTP responses, delivery status, navigation and deleted-message menus.
+
+## Conversation workspace
+
+The signed-in interface includes contact search, All/Unread/Online filters,
+conversation previews and timestamps, and an account menu with the existing
+security controls. A compact one-pane layout is used on narrow screens. Message
+options can be opened with either the visible options button or a context click;
+keyboard users can dismiss the menu and account dialogs with Escape.
+
+The light/dark preference is stored locally as `nextalk-theme` (a UI preference,
+never an authentication credential). Dark mode is the default. The theme and chat
+workspace do not change the API, cookie, authorization or WebSocket protocol.

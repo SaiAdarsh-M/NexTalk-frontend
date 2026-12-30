@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, responseError, readMailReceipt, pollMailStatus, mailStatusMessage } from "./api";
 import PasswordInput from "./PasswordInput.jsx";
+import ChatDialog from "./ChatDialog.jsx";
 
 export default function SecurityPanel({ profile, onProfile, onClose, onReauth }) {
   const [password, setPassword] = useState("");
@@ -25,9 +26,7 @@ export default function SecurityPanel({ profile, onProfile, onClose, onReauth })
   };
   const credentials = () => ({ password, ...(otp ? { otp } : {}) });
   const field = { width: "100%", boxSizing: "border-box", padding: 8, marginBottom: 8 };
-  return <div role="dialog" aria-modal="true" aria-label="Account security" style={{position:"fixed",inset:0,zIndex:210,background:"#0009",display:"grid",placeItems:"center"}}>
-    <div style={{background:"#1e293b",padding:20,borderRadius:12,width:"min(400px, 90vw)",maxHeight:"85vh",overflowY:"auto"}}>
-      <h3>Account security</h3>
+  return <ChatDialog title="Account security" onClose={onClose} busy={busy}>
       <p>Recovery code: {profile.recoveryConfigured ? "Configured" : "Not configured"}. Authenticator: {profile.mfaEnabled ? "Enabled" : "Not enabled"}.</p>
       <PasswordInput style={{marginBottom:8}} autoComplete="current-password" aria-label="Security current password" value={password} onChange={e=>setPassword(e.target.value)} placeholder="Current password" />
       {(profile.mfaEnabled || seed) && <input style={field} inputMode="numeric" autoComplete="one-time-code" aria-label="Security authenticator code" maxLength={6} value={otp} onChange={e=>setOtp(e.target.value.replace(/\D/g,""))} placeholder="6-digit authenticator code" />}
@@ -54,7 +53,6 @@ export default function SecurityPanel({ profile, onProfile, onClose, onReauth })
         !seed ? <button disabled={busy || !password || !profile.recoveryConfigured || !!recoveryCode} onClick={()=>execute("/mfa/start",credentials(),async res=>setSeed((await res.json()).secret))}>Set up authenticator</button> :
         <div><p>Add a time-based account in your authenticator app using this setup key. Enter the code to finish. The server will require you to sign in again with a fresh code.</p>
           <code style={{overflowWrap:"anywhere",userSelect:"all"}}>{seed}</code><p><button disabled={busy || !password || otp.length!==6} onClick={()=>execute("/mfa/enable",credentials(),onReauth)}>Confirm authenticator</button></p></div>}
-      <p><button disabled={busy} onClick={onClose}>Close</button></p>
-    </div>
-  </div>;
+      <button type="button" disabled={busy} onClick={onClose} style={{marginTop:12}}>Close</button>
+  </ChatDialog>;
 }
