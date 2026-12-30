@@ -23,6 +23,7 @@ export async function responseError(response, fallback) {
 export function socketURL() {
   const url = new URL(API_URL + "/ws");
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set("history", "paged");
   return url.href;
 }
 
@@ -63,3 +64,4 @@ export function mailStatusMessage(status, email, kind) {
   if (status === "queued") return `${action} is queued for ${email}. Sending has not been confirmed yet.`;
   return `${action} delivery${kind === "recovery" ? " to " + email : ""} has not been confirmed. Check your inbox and Spam before requesting another email.`;
 }
+

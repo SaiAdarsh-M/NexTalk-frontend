@@ -17,6 +17,12 @@ const validRegistrationEmail = value => {
 
 function App() {
   const [messages, setMessages] = useState([]);
+  const [history, setHistory] = useState(new Map());
+  const historyRequests = useRef(new Map());
+  const clearHistoryRequests = useCallback(() => {
+    for (const request of historyRequests.current.values()) clearTimeout(request.timer);
+    historyRequests.current.clear();
+  }, []);
   const [text, setText] = useState("");
   const [username, setUsername] = useState("");
   const [showSettings, setShowSettings] = useState(false);
@@ -71,6 +77,7 @@ function App() {
         if (typeof data.emailAvailable !== "boolean") throw Error("Invalid configuration");
         if (active) setConfig({
           emailAvailable: data.emailAvailable,
+          pagedHistory: data.pagedHistory === true,
           minPasswordLength: Number.isInteger(data.minPasswordLength) && data.minPasswordLength >= 6 && data.minPasswordLength <= 1024 ? data.minPasswordLength : 12,
         });
       } catch { if (active) setConfigError(true); }
@@ -113,6 +120,7 @@ function App() {
     setConnectionState("connecting");
     setContacts([]);
     setMessages([]);
+    clearHistoryRequests(); setHistory(new Map());
     setActiveChat(null);
     setDeletedUsers([]);
     setText("");
@@ -121,7 +129,7 @@ function App() {
     setShowChangePass(false);
     setShowDeleteAccount(false);
     setMenu(null);
-  }, []);
+  }, [clearHistoryRequests]);
 
   // Notify other tabs when the browser-wide cookie changes. This message is only
   // an invalidation signal, never authentication or a bearer credential.
@@ -350,8 +358,12 @@ function App() {
         }
       } catch { /* retries on reconnect / next login */ }
     };
-    load("/users", setContacts);
-    load("/messages", setMessages);
+    // The paged WebSocket snapshot is authoritative. Keep the legacy HTTP
+    // fallback only when an older backend explicitly advertises no pagination.
+    if (config && !config.pagedHistory && snapshotGeneration.current !== current) {
+      load("/users", setContacts);
+      load("/messages", setMessages);
+    }
     const validate = async () => {
       try {
         const res = await api("/me", { signal: abort.signal });
@@ -366,7 +378,7 @@ function App() {
       clearInterval(interval);
       window.removeEventListener("focus", validate);
     };
-  }, [isLoggedIn, username, clearSession]);
+  }, [isLoggedIn, username, clearSession, config]);
 
   useEffect(() => {
     setTypingUser(""); // 🔥 RESET WHEN CHAT CHANGES
@@ -438,8 +450,9 @@ function App() {
         if (stopped || current !== generation.current) return;
         attempts = 0; setConnectionState("connected");
       };
+      const connectedSocket = ws;
       ws.onmessage = (event) => {
-        if (stopped || current !== generation.current) return;
+        if (stopped || current !== generation.current || wsRef.current !== connectedSocket) return;
         let data;
         try { data = JSON.parse(event.data); } catch { return; }
         if (data.type === "error") { alert(data.error || "Request rejected"); return; }
@@ -449,9 +462,40 @@ function App() {
           snapshotGeneration.current = current;
           setContacts(data.users);
           setMessages(data.messages);
+          clearHistoryRequests();
+          setHistory(new Map(data.pagedHistory && Array.isArray(data.conversations)
+            ? data.conversations.map(item => [item.peer, { ...item, loading: false }]) : []));
           setDeletedUsers([]);
           setActiveChat(peer => data.users.includes(peer) ? peer : null);
           setMenu(null);
+          return;
+        }
+
+        if (data.type === "history_page") {
+          const request = historyRequests.current.get(data.peer);
+          if (!request || !Array.isArray(data.messages) ||
+              request.before.id !== data.beforeId || request.before.time !== data.beforeTime) return;
+          clearTimeout(request.timer);
+          historyRequests.current.delete(data.peer);
+          // Socket responses are serialized with live mutations. Never replace
+          // a more recent live message/receipt with an already-cached row.
+          setMessages(prev => {
+            const known = new Set(prev.map(message => message.id));
+            return [...data.messages.filter(message => !known.has(message.id)), ...prev];
+          });
+          setHistory(prev => {
+            const next = new Map(prev);
+            next.set(data.peer, { ...prev.get(data.peer), before: data.before, loading: false, error: false });
+            return next;
+          });
+          return;
+        }
+        if (data.type === "chat_summary") {
+          setHistory(prev => {
+            const next = new Map(prev);
+            next.set(data.peer, { ...prev.get(data.peer), unread: data.unread, last: data.last || null });
+            return next;
+          });
           return;
         }
 
@@ -590,6 +634,10 @@ function App() {
           setOnlineUsers((prev) => prev.filter((u) => u !== deletedUser));
           setContacts((prev) => prev.filter((u) => u !== deletedUser));
           setMessages((prev) => prev.filter((m) => m.sender !== deletedUser && m.receiver !== deletedUser));
+          const request = historyRequests.current.get(deletedUser);
+          if (request) clearTimeout(request.timer);
+          historyRequests.current.delete(deletedUser);
+          setHistory(prev => { const next = new Map(prev); next.delete(deletedUser); return next; });
           if (activeChatRef.current === deletedUser) setActiveChat(null);
         }
       };
@@ -598,6 +646,8 @@ function App() {
       ws.onclose = async () => {
         if (stopped || current !== generation.current) return;
         setConnectionState("reconnecting");
+        clearHistoryRequests();
+        setHistory(prev => new Map([...prev].map(([peer, item]) => [peer, { ...item, loading: false }])));
         setOnlineUsers([]);
         setTypingUser("");
         try {
@@ -615,13 +665,38 @@ function App() {
     return () => {
       stopped = true;
       clearTimeout(retry);
+      clearHistoryRequests();
       if (ws) {
         ws.onclose = null;
         ws.close();
       }
       if (wsRef.current === ws) wsRef.current = null;
     };
-  }, [username, isLoggedIn, clearSession]);
+  }, [username, isLoggedIn, clearSession, clearHistoryRequests]);
+
+  const loadOlder = () => {
+    const peer = activeChat;
+    const before = history.get(peer)?.before;
+    const ws = wsRef.current;
+    if (!before || !ws || ws.readyState !== WebSocket.OPEN || historyRequests.current.has(peer)) return;
+    const update = values => setHistory(prev => {
+      const next = new Map(prev);
+      next.set(peer, { ...prev.get(peer), ...values });
+      return next;
+    });
+    update({ loading: true, error: false });
+    const timer = setTimeout(() => {
+      historyRequests.current.delete(peer);
+      update({ loading: false, error: true });
+    }, 10000);
+    historyRequests.current.set(peer, { before, timer });
+    try {
+      ws.send(JSON.stringify({ type: "history_page", peer, beforeId: before.id, beforeTime: before.time }));
+    } catch {
+      clearTimeout(timer); historyRequests.current.delete(peer);
+      update({ loading: false, error: true });
+    }
+  };
 
   // ✅ Send message via WebSocket
   const sendMessage = () => {
@@ -747,6 +822,7 @@ function App() {
 
   return <ChatWorkspace
     username={username} contacts={contacts} messages={Array.isArray(messages) ? messages : []}
+    history={history} onLoadOlder={loadOlder}
     onlineUsers={onlineUsers} connectionState={connectionState} activeChat={activeChat}
     deletedUsers={deletedUsers} typingUser={typingUser} text={text} onText={updateDraft}
     onSend={sendMessage} onSelect={selectChat} onBack={() => { setActiveChat(null); setMenu(null); }}
@@ -785,3 +861,4 @@ function App() {
 }
 
 export default App;
+

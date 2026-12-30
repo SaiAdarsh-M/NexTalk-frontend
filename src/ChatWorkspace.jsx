@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 const paths = {
   search: <><circle cx="10.8" cy="10.8" r="6.5"/><path d="m16 16 4 4"/></>,
@@ -75,7 +75,7 @@ function Receipt({ status }) {
 // Presentational layer only: the App owns authentication, all network requests,
 // WebSocket events, chat selection and message mutations.
 export default function ChatWorkspace({
-  username, contacts, messages, onlineUsers, connectionState, activeChat,
+  username, contacts, messages, onlineUsers, connectionState, activeChat, history, onLoadOlder,
   deletedUsers, typingUser, text, onText, onSend, onSelect, onBack,
   showSettings, onToggleSettings, onCloseSettings, onAccountAction, authBusy,
   menu, onMenu, onDelete, children,
@@ -86,6 +86,7 @@ export default function ChatWorkspace({
   const searchRef = useRef(null);
   const historyRef = useRef(null);
   const shouldFollow = useRef(true);
+  const prependAnchor = useRef(null);
   const lastContactRef = useRef(null);
   const backRef = useRef(null);
   const accountRef = useRef(null);
@@ -109,8 +110,17 @@ export default function ChatWorkspace({
       entry.lastTime = new Date(message.time).getTime() || 0;
       if (message.sender === peer && message.status !== "seen" && !message.deleted) entry.unread++;
     }
+    // Server summaries include unread messages not yet loaded and an accurate
+    // preview even if all cached rows have been deleted for me.
+    for (const [peer, summary] of history) {
+      const entry = index.get(peer) || { messages: [], unread: 0, last: null, lastTime: 0 };
+      entry.unread = summary.unread ?? entry.unread;
+      entry.last = summary.last ?? null;
+      entry.lastTime = new Date(entry.last?.time).getTime() || 0;
+      index.set(peer, entry);
+    }
     return index;
-  }, [messages, username]);
+  }, [messages, username, history]);
   const people = useMemo(() => [...new Set(contacts)].filter(name => typeof name === "string" && name !== username)
     .map(name => ({ name, ...conversationIndex.get(name) }))
     .sort((a, b) => (b.lastTime || 0) - (a.lastTime || 0) || a.name.localeCompare(b.name)), [contacts, username, conversationIndex]);
@@ -118,6 +128,7 @@ export default function ChatWorkspace({
   const shown = people.filter(person => person.name.toLowerCase().includes(query.trim().toLowerCase())
     && (filter === "all" || (filter === "unread" && person.unread > 0) || (filter === "online" && online.has(person.name))));
   const visibleMessages = conversationIndex.get(activeChat)?.messages || [];
+  const activeHistory = history.get(activeChat);
   const activeName = deletedUsers.includes(activeChat) ? "Deleted Account" : activeChat;
   const selectedMenuMessage = menu && visibleMessages.find(message => message.id === menu.msg.id);
 
@@ -126,11 +137,27 @@ export default function ChatWorkspace({
   }, [theme]);
   useEffect(() => {
     shouldFollow.current = true;
+    prependAnchor.current = null;
     if (historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
   }, [activeChat]);
-  useEffect(() => {
-    if (shouldFollow.current && historyRef.current) historyRef.current.scrollTop = historyRef.current.scrollHeight;
-  }, [messages]);
+  useLayoutEffect(() => {
+    const anchor = prependAnchor.current;
+    const element = historyRef.current;
+    if (anchor && anchor.peer === activeChat && !activeHistory?.loading) {
+      const target = [...(element?.querySelectorAll("[data-message-id]") || [])].find(node => node.dataset.messageId === anchor.id);
+      if (target) element.scrollTop += target.getBoundingClientRect().top - anchor.top;
+      prependAnchor.current = null;
+      return;
+    }
+    if (shouldFollow.current && element) element.scrollTop = element.scrollHeight;
+  }, [messages, activeChat, activeHistory?.loading]);
+  const loadOlder = () => {
+    const element = historyRef.current;
+    const target = [...(element?.querySelectorAll("[data-message-id]") || [])].find(node => node.getBoundingClientRect().bottom >= element.getBoundingClientRect().top);
+    prependAnchor.current = target ? { peer: activeChat, id: target.dataset.messageId, top: target.getBoundingClientRect().top } : null;
+    shouldFollow.current = false;
+    onLoadOlder();
+  };
   useEffect(() => {
     if (showSettings) accountMenuRef.current?.querySelector("button")?.focus();
   }, [showSettings]);
@@ -260,20 +287,26 @@ export default function ChatWorkspace({
           const el = event.currentTarget;
           shouldFollow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
         }}>
+          {activeChat && activeHistory?.before && <div className="nt-history-page">
+            <button type="button" disabled={!connected || activeHistory.loading} onClick={loadOlder}>
+              {activeHistory.loading ? "Loading older messages…" : activeHistory.error ? "Retry loading older messages" : "Load older messages"}
+            </button>
+            {activeHistory.error && <p role="status">Older messages could not be loaded. Please retry.</p>}
+          </div>}
           {!activeChat ? <div className="nt-empty-state">
             <span className="nt-empty-icon"><ChatIcon name="chat" size={32}/></span>
             <h2>Select a chat to start messaging</h2>
           </div> : visibleMessages.length === 0 ? <div className="nt-empty-state">
             <span className="nt-empty-icon"><ChatIcon name="chat" size={30}/></span>
-            <h2>No messages yet</h2>
-            <p>Send the first message to {activeName}.</p>
+            <h2>{activeHistory?.before ? "Older messages available" : "No messages yet"}</h2>
+            {!activeHistory?.before && <p>Send the first message to {activeName}.</p>}
           </div> : <div className="nt-message-list">
             {visibleMessages.map((msg, index) => {
               const outgoing = msg.sender === username;
               const currentDate = dateLabel(msg.time);
               const previous = visibleMessages[index - 1];
               const sameGroup = previous && previous.sender === msg.sender && dateLabel(previous.time) === currentDate;
-              return <div key={msg.id || index}>
+              return <div key={msg.id || index} data-message-id={msg.id}>
                 {currentDate && (!previous || dateLabel(previous.time) !== currentDate) && <div className="nt-date-separator"><span>{currentDate}</span></div>}
                 <div className={`nt-message-row ${outgoing ? "nt-message-outgoing" : "nt-message-incoming"}${sameGroup ? " nt-message-grouped" : ""}`}>
                   {!outgoing && <div className="nt-message-avatar">{!sameGroup && <Avatar name={msg.sender} size="tiny"/>}</div>}
@@ -316,3 +349,4 @@ export default function ChatWorkspace({
     </div>
   );
 }
+

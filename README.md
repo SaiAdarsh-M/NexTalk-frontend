@@ -76,3 +76,8 @@ keyboard users can dismiss the menu and account dialogs with Escape.
 The light/dark preference is stored locally as `nextalk-theme` (a UI preference,
 never an authentication credential). Dark mode is the default. The theme and chat
 workspace do not change the API, cookie, authorization or WebSocket protocol.
+
+
+### Longer conversations
+
+With a compatible backend, NexTalk loads the latest 50 visible messages per conversation via its authenticated WebSocket. Select **Load older messages** to request the next page without losing the scroll position. Unread totals include older messages that have not been loaded, and live messages and receipts continue to arrive while paging. Reconnecting refreshes the latest pages; older pages can be requested again. Older servers retain their original full-history behavior. No message history is persisted in browser storage.

@@ -362,3 +362,9 @@
 @media (prefers-reduced-motion: reduce) {
   .chat-shell *, .chat-shell *::before, .chat-shell *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }
+
+
+.nt-history-page { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 16px 0; }
+.nt-history-page button { background: var(--nt-surface); color: var(--nt-ink); border: 1px solid var(--nt-line); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
+.nt-history-page button:disabled { opacity: .6; cursor: default; }
+.nt-history-page p { color: var(--nt-muted); font-size: 12px; margin: 0; }
