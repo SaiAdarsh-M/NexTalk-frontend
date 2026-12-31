@@ -17,6 +17,19 @@ const validRegistrationEmail = value => {
 
 function App() {
   const [messages, setMessages] = useState([]);
+  const [messageActions, setMessageActions] = useState(false);
+  const [replyId, setReplyId] = useState(null);
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [editTarget, setEditTarget] = useState(null);
+  const [editText, setEditText] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [history, setHistory] = useState(new Map());
+  const historyRequests = useRef(new Map());
+  const clearHistoryRequests = useCallback(() => {
+    for (const request of historyRequests.current.values()) clearTimeout(request.timer);
+    historyRequests.current.clear();
+  }, []);
   const [text, setText] = useState("");
   const [username, setUsername] = useState("");
   const [showSettings, setShowSettings] = useState(false);
@@ -71,6 +84,7 @@ function App() {
         if (typeof data.emailAvailable !== "boolean") throw Error("Invalid configuration");
         if (active) setConfig({
           emailAvailable: data.emailAvailable,
+          pagedHistory: data.pagedHistory === true,
           minPasswordLength: Number.isInteger(data.minPasswordLength) && data.minPasswordLength >= 6 && data.minPasswordLength <= 1024 ? data.minPasswordLength : 12,
         });
       } catch { if (active) setConfigError(true); }
@@ -113,6 +127,9 @@ function App() {
     setConnectionState("connecting");
     setContacts([]);
     setMessages([]);
+    setMessageActions(false); setReplyId(null); setReplyBusy(false);
+    setEditTarget(null); setEditText(""); setEditBusy(false); setEditError("");
+    clearHistoryRequests(); setHistory(new Map());
     setActiveChat(null);
     setDeletedUsers([]);
     setText("");
@@ -121,7 +138,7 @@ function App() {
     setShowChangePass(false);
     setShowDeleteAccount(false);
     setMenu(null);
-  }, []);
+  }, [clearHistoryRequests]);
 
   // Notify other tabs when the browser-wide cookie changes. This message is only
   // an invalidation signal, never authentication or a bearer credential.
@@ -350,8 +367,12 @@ function App() {
         }
       } catch { /* retries on reconnect / next login */ }
     };
-    load("/users", setContacts);
-    load("/messages", setMessages);
+    // The paged WebSocket snapshot is authoritative. Keep the legacy HTTP
+    // fallback only when an older backend explicitly advertises no pagination.
+    if (config && !config.pagedHistory && snapshotGeneration.current !== current) {
+      load("/users", setContacts);
+      load("/messages", setMessages);
+    }
     const validate = async () => {
       try {
         const res = await api("/me", { signal: abort.signal });
@@ -366,7 +387,7 @@ function App() {
       clearInterval(interval);
       window.removeEventListener("focus", validate);
     };
-  }, [isLoggedIn, username, clearSession]);
+  }, [isLoggedIn, username, clearSession, config]);
 
   useEffect(() => {
     setTypingUser(""); // 🔥 RESET WHEN CHAT CHANGES
@@ -438,8 +459,9 @@ function App() {
         if (stopped || current !== generation.current) return;
         attempts = 0; setConnectionState("connected");
       };
+      const connectedSocket = ws;
       ws.onmessage = (event) => {
-        if (stopped || current !== generation.current) return;
+        if (stopped || current !== generation.current || wsRef.current !== connectedSocket) return;
         let data;
         try { data = JSON.parse(event.data); } catch { return; }
         if (data.type === "error") { alert(data.error || "Request rejected"); return; }
@@ -449,9 +471,41 @@ function App() {
           snapshotGeneration.current = current;
           setContacts(data.users);
           setMessages(data.messages);
+          setMessageActions(data.messageActions === true);
+          clearHistoryRequests();
+          setHistory(new Map(data.pagedHistory && Array.isArray(data.conversations)
+            ? data.conversations.map(item => [item.peer, { ...item, loading: false }]) : []));
           setDeletedUsers([]);
           setActiveChat(peer => data.users.includes(peer) ? peer : null);
           setMenu(null);
+          return;
+        }
+
+        if (data.type === "history_page") {
+          const request = historyRequests.current.get(data.peer);
+          if (!request || !Array.isArray(data.messages) ||
+              request.before.id !== data.beforeId || request.before.time !== data.beforeTime) return;
+          clearTimeout(request.timer);
+          historyRequests.current.delete(data.peer);
+          // Socket responses are serialized with live mutations. Never replace
+          // a more recent live message/receipt with an already-cached row.
+          setMessages(prev => {
+            const known = new Set(prev.map(message => message.id));
+            return [...data.messages.filter(message => !known.has(message.id)), ...prev];
+          });
+          setHistory(prev => {
+            const next = new Map(prev);
+            next.set(data.peer, { ...prev.get(data.peer), before: data.before, loading: false, error: false });
+            return next;
+          });
+          return;
+        }
+        if (data.type === "chat_summary") {
+          setHistory(prev => {
+            const next = new Map(prev);
+            next.set(data.peer, { ...prev.get(data.peer), unread: data.unread, last: data.last || null });
+            return next;
+          });
           return;
         }
 
@@ -544,6 +598,19 @@ function App() {
           return;
         }
 
+        if (data.type === "message_edited") {
+          if (!data.id || typeof data.text !== "string" || !data.editedAt) return;
+          const preview = Array.from(data.text).slice(0, 160).join("");
+          setMessages(prev => prev.map(msg => {
+            if (msg.id === data.id && !msg.deleted)
+              return { ...msg, text: data.text, content: data.text, editedAt: data.editedAt };
+            if (msg.replyTo === data.id && msg.reply)
+              return { ...msg, reply: { ...msg.reply, text: preview } };
+            return msg;
+          }));
+          return;
+        }
+
         // ✅ DELETE FOR ALL
         if (data.type === "delete") {
           if (!data.id) return;
@@ -555,9 +622,9 @@ function App() {
                     ...msg,
                     text: "This message was deleted",
                     content: "This message was deleted",
-                    deleted: true,
+                    deleted: true, replyTo: null, reply: null, editedAt: null,
                   }
-                : msg,
+                : msg.replyTo === data.id ? { ...msg, reply: null } : msg,
             ),
           );
           return;
@@ -566,7 +633,7 @@ function App() {
         // ✅ DELETE FOR ME
         if (data.type === "delete_for_me") {
           if (data.user === username) {
-            setMessages((prev) => prev.filter((msg) => msg.id !== data.id));
+            setMessages((prev) => prev.filter((msg) => msg.id !== data.id).map(msg => msg.replyTo === data.id ? { ...msg, reply: null } : msg));
           }
           return;
         }
@@ -590,6 +657,10 @@ function App() {
           setOnlineUsers((prev) => prev.filter((u) => u !== deletedUser));
           setContacts((prev) => prev.filter((u) => u !== deletedUser));
           setMessages((prev) => prev.filter((m) => m.sender !== deletedUser && m.receiver !== deletedUser));
+          const request = historyRequests.current.get(deletedUser);
+          if (request) clearTimeout(request.timer);
+          historyRequests.current.delete(deletedUser);
+          setHistory(prev => { const next = new Map(prev); next.delete(deletedUser); return next; });
           if (activeChatRef.current === deletedUser) setActiveChat(null);
         }
       };
@@ -598,6 +669,8 @@ function App() {
       ws.onclose = async () => {
         if (stopped || current !== generation.current) return;
         setConnectionState("reconnecting");
+        clearHistoryRequests();
+        setHistory(prev => new Map([...prev].map(([peer, item]) => [peer, { ...item, loading: false }])));
         setOnlineUsers([]);
         setTypingUser("");
         try {
@@ -615,17 +688,42 @@ function App() {
     return () => {
       stopped = true;
       clearTimeout(retry);
+      clearHistoryRequests();
       if (ws) {
         ws.onclose = null;
         ws.close();
       }
       if (wsRef.current === ws) wsRef.current = null;
     };
-  }, [username, isLoggedIn, clearSession]);
+  }, [username, isLoggedIn, clearSession, clearHistoryRequests]);
+
+  const loadOlder = () => {
+    const peer = activeChat;
+    const before = history.get(peer)?.before;
+    const ws = wsRef.current;
+    if (!before || !ws || ws.readyState !== WebSocket.OPEN || historyRequests.current.has(peer)) return;
+    const update = values => setHistory(prev => {
+      const next = new Map(prev);
+      next.set(peer, { ...prev.get(peer), ...values });
+      return next;
+    });
+    update({ loading: true, error: false });
+    const timer = setTimeout(() => {
+      historyRequests.current.delete(peer);
+      update({ loading: false, error: true });
+    }, 10000);
+    historyRequests.current.set(peer, { before, timer });
+    try {
+      ws.send(JSON.stringify({ type: "history_page", peer, beforeId: before.id, beforeTime: before.time }));
+    } catch {
+      clearTimeout(timer); historyRequests.current.delete(peer);
+      update({ loading: false, error: true });
+    }
+  };
 
   // ✅ Send message via WebSocket
-  const sendMessage = () => {
-    if (!text.trim() || !activeChat || !isLoggedIn) return;
+  const sendMessage = async () => {
+    if (!text.trim() || !activeChat || !isLoggedIn || replyBusy) return;
     if (new TextEncoder().encode(text).length > 4096) {
       alert("Message is too long. Use at most 4096 UTF-8 bytes."); return;
     }
@@ -633,6 +731,32 @@ function App() {
     // ✅ check connection
     if (!wsRef.current || wsRef.current.readyState !== 1) {
       alert("WebSocket not connected yet!");
+      return;
+    }
+
+    if (replyId) {
+      // Confirm creation through the existing authenticated send endpoint.
+      // A rejected (deleted/hidden) target must not discard the user's draft.
+      const parent = messages.find(msg => msg.id === replyId);
+      if (!messageActions || !parent || parent.deleted ||
+          !((parent.sender === username && parent.receiver === activeChat) ||
+            (parent.sender === activeChat && parent.receiver === username))) {
+        alert("The original message is unavailable. Cancel the reply to send a normal message.");
+        return;
+      }
+      const current = generation.current, peer = activeChat, draft = text;
+      setReplyBusy(true);
+      try {
+        const res = await api("/send", { body: { receiver: peer, text: draft, replyTo: replyId } });
+        if (current !== generation.current) return;
+        if (res.status === 401) { clearSession(); return; }
+        if (!res.ok) { alert(await responseError(res, "Reply could not be sent")); return; }
+        if (activeChatRef.current === peer) {
+          setText(previous => previous === draft ? "" : previous);
+          setReplyId(previous => previous === replyId ? null : previous);
+        }
+      } catch { if (current === generation.current) alert("Reply delivery could not be confirmed. Check the conversation before retrying."); }
+      finally { if (current === generation.current) setReplyBusy(false); }
       return;
     }
 
@@ -716,6 +840,7 @@ function App() {
     </section></main>;
   }
   const selectChat = chat => {
+    if (chat !== activeChat) setReplyId(null);
     setActiveChat(chat);
     setMenu(null);
     const current = generation.current;
@@ -734,6 +859,31 @@ function App() {
     wsRef.current.send(JSON.stringify({ type, id: message.id }));
     setMenu(null);
   };
+  const startReply = message => {
+    if (!messageActions || message.deleted || replyBusy) return;
+    setReplyId(message.id); setMenu(null);
+  };
+  const startEdit = message => {
+    if (!messageActions || message.sender !== username || message.deleted) return;
+    setEditTarget(message.id); setEditText(message.text || message.content || "");
+    setEditError(""); setMenu(null);
+  };
+  const closeEdit = () => { if (!editBusy) { setEditTarget(null); setEditText(""); setEditError(""); } };
+  const submitEdit = async event => {
+    event.preventDefault();
+    if (!editTarget || editBusy || !editText.trim()) return;
+    if (new TextEncoder().encode(editText).length > 4096) { setEditError("Use at most 4096 UTF-8 bytes."); return; }
+    const current = generation.current;
+    setEditBusy(true); setEditError("");
+    try {
+      const res = await api("/messages/edit", { body: { id: editTarget, text: editText } });
+      if (current !== generation.current) return;
+      if (res.status === 401) { clearSession(); return; }
+      if (!res.ok) { setEditError(await responseError(res, "Message could not be edited")); return; }
+      setEditTarget(null); setEditText("");
+    } catch { if (current === generation.current) setEditError("Could not confirm the edit. Check the conversation before retrying."); }
+    finally { if (current === generation.current) setEditBusy(false); }
+  };
   const closePasswordDialog = () => {
     setShowChangePass(false); setOldPassword(""); setNewPassword(""); setConfirmNewPassword(""); setOtp("");
   };
@@ -747,12 +897,26 @@ function App() {
 
   return <ChatWorkspace
     username={username} contacts={contacts} messages={Array.isArray(messages) ? messages : []}
+    history={history} onLoadOlder={loadOlder}
     onlineUsers={onlineUsers} connectionState={connectionState} activeChat={activeChat}
     deletedUsers={deletedUsers} typingUser={typingUser} text={text} onText={updateDraft}
-    onSend={sendMessage} onSelect={selectChat} onBack={() => { setActiveChat(null); setMenu(null); }}
+    onSend={sendMessage} onSelect={selectChat} onBack={() => { setActiveChat(null); setMenu(null); setReplyId(null); }}
+    messageActions={messageActions} replyId={replyId} replyBusy={replyBusy}
+    onReply={startReply} onCancelReply={() => setReplyId(null)} onEdit={startEdit}
     showSettings={showSettings} onToggleSettings={() => setShowSettings(previous => !previous)}
     onCloseSettings={() => setShowSettings(false)} onAccountAction={accountAction} authBusy={authBusy}
     menu={menu} onMenu={setMenu} onDelete={deleteMessage}>
+    {editTarget && <ChatDialog title="Edit message" onClose={closeEdit} busy={editBusy}>
+      <form onSubmit={submitEdit}>
+        <label>Message<textarea aria-label="Edited message" value={editText} autoFocus rows={4}
+          disabled={editBusy} onChange={event => setEditText(event.target.value)} /></label>
+        {editError && <p role="alert">{editError}</p>}
+        <div className="nt-dialog-actions">
+          <button type="button" disabled={editBusy} onClick={closeEdit}>Cancel</button>
+          <button type="submit" className="nt-primary" disabled={editBusy || !editText.trim()}>{editBusy ? "Saving…" : "Save changes"}</button>
+        </div>
+      </form>
+    </ChatDialog>}
     {showSecurity && <SecurityPanel profile={profile} onProfile={setProfile} onClose={() => setShowSecurity(false)}
       onReauth={() => { clearSession(); notifySessionChange(); alert("Security settings updated. Sign in again using a fresh authenticator code if enabled."); }} />}
     {showChangePass && <ChatDialog title="Change password" onClose={closePasswordDialog} busy={authBusy}>
@@ -785,3 +949,5 @@ function App() {
 }
 
 export default App;
+
+

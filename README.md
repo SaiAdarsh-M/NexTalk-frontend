@@ -76,3 +76,15 @@ keyboard users can dismiss the menu and account dialogs with Escape.
 The light/dark preference is stored locally as `nextalk-theme` (a UI preference,
 never an authentication credential). Dark mode is the default. The theme and chat
 workspace do not change the API, cookie, authorization or WebSocket protocol.
+
+
+### Longer conversations
+
+With a compatible backend, NexTalk loads the latest 50 visible messages per conversation via its authenticated WebSocket. Select **Load older messages** to request the next page without losing the scroll position. Unread totals include older messages that have not been loaded, and live messages and receipts continue to arrive while paging. Reconnecting refreshes the latest pages; older pages can be requested again. Older servers retain their original full-history behavior. No message history is persisted in browser storage.
+
+
+### Replies, edits and browser checks
+
+Open the message options to reply to a visible message or edit your own non-deleted message. Replies show a live quote (or an unavailable notice if independently hidden/deleted). Editing retains the original send time and receipts; an Edited label appears after confirmed updates. Failed requests retain the draft; other users cannot edit your messages. These actions are enabled only when the backend advertises support in its chat snapshot.
+
+Browser smoke tests use the built frontend, synthetic HTTP/socket data and Playwright Chromium, Firefox and WebKit in GitHub Actions. Both desktop and narrow mobile viewport checks cover the message menu, reply/edit, pagination and responsive navigation. Physical-device and production E2E checks are separate.

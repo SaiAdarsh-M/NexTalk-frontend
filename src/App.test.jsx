@@ -471,3 +471,108 @@ test("visible message options work with keyboard and preserve existing delete pa
   expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "delete_for_me", id: "owned" }));
   expect(screen.queryByRole("button", { name: "Delete for everyone" })).not.toBeInTheDocument();
 });
+
+
+test("paged history skips full HTTP history, preserves total unread and merges only requested older pages", async () => {
+  fetch.mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === "/auth/config") return result(200, { emailAvailable: false, pagedHistory: true });
+    if (path === "/me") return result(200, { username: "alice" });
+    if (path === "/setActiveChat") return result(204);
+    throw Error("Unexpected full-history request");
+  });
+  render(<App />);
+  await waitFor(() => expect(sockets).toHaveLength(1));
+  const socket = sockets[0];
+  act(() => socket.onopen());
+  const latest = chatMessage("latest", "Newest note", "delivered", { sender: "bob", receiver: "alice" });
+  const before = { time: latest.time, id: latest.id };
+  emit(socket, { type: "chat_snapshot", users: ["alice", "bob", "carol"], pagedHistory: true,
+    messages: [latest], conversations: [{ peer: "bob", unread: 63, last: latest, before }] });
+  expect(screen.getByRole("button", { name: "Chat with bob, 63 unread" })).toBeInTheDocument();
+  expect(socket.url).toContain("history=paged");
+  expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).not.toContain("/messages");
+  fireEvent.click(screen.getByRole("button", { name: "Chat with bob, 63 unread" }));
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "seen", id: "latest" }));
+  emit(socket, { type: "chat_summary", peer: "bob", unread: 62, last: { ...latest, status: "seen" } });
+  fireEvent.click(screen.getByRole("button", { name: "Load older messages" }));
+  expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "history_page", peer: "bob", beforeId: "latest", beforeTime: latest.time }));
+  expect(screen.getByRole("button", { name: "Loading older messages…" })).toBeDisabled();
+  emit(socket, { type: "history_page", peer: "carol", beforeId: "latest", beforeTime: latest.time,
+    messages: [chatMessage("wrong", "Unrequested page")], before: null });
+  expect(screen.queryByText("Unrequested page")).not.toBeInTheDocument();
+  const live = chatMessage("live", "Live note", "delivered", { time: "2026-12-29T00:01:00Z" });
+  emit(socket, { type: "message", ...live });
+  emit(socket, { type: "chat_summary", peer: "bob", unread: 62, last: live });
+  const older = chatMessage("older", "Older note", "seen", { time: "2026-12-28T00:00:00Z" });
+  const response = { type: "history_page", peer: "bob", beforeId: "latest", beforeTime: latest.time,
+    messages: [older, latest], before: null };
+  emit(socket, response);
+  emit(socket, response);
+  expect([...document.querySelectorAll(".nt-message-text")].map(el => el.textContent)).toEqual(["Older note", "Newest note", "Live note"]);
+  expect(screen.queryByRole("button", { name: "Load older messages" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Chat with bob, 62 unread" })).toBeInTheDocument();
+  // A new authoritative snapshot invalidates previous pages and requests.
+  emit(socket, { type: "chat_snapshot", users: ["alice", "bob"], pagedHistory: true, messages: [live],
+    conversations: [{ peer: "bob", unread: 0, last: live, before: null }] });
+  emit(socket, response);
+  expect(screen.queryByText("Older note")).not.toBeInTheDocument();
+});
+
+
+test("reply and edit respect original ownership, confirmations, and quote invalidation", async () => {
+  const socket = await openWorkspace();
+  const own = chatMessage("own", "Own original", "seen");
+  const incoming = chatMessage("incoming", "Incoming original", "seen", { sender: "bob", receiver: "alice" });
+  emit(socket, { type: "chat_snapshot", users: ["alice", "bob"], messages: [own, incoming], messageActions: true });
+  const fallback = fetch.getMockImplementation();
+  let replySuccess = false, edited = false;
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/send") {
+      expect(JSON.parse(options.body)).toEqual({ receiver: "bob", text: "My reply", replyTo: incoming.id });
+      return replySuccess ? result(201, { id: "reply" }) : result(400, { error: "Reply unavailable" });
+    }
+    if (path === "/messages/edit") {
+      expect(JSON.parse(options.body)).toEqual({ id: own.id, text: "Changed own message" });
+      edited = true;
+      return result(204);
+    }
+    return fallback(url, options);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Chat with bob" }));
+  const options = id => document.querySelector(`[data-message-id="${id}"] .nt-message-options`);
+  fireEvent.click(options(incoming.id));
+  expect(screen.queryByRole("button", { name: "Edit message" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(screen.getByText("Replying to bob")).toBeInTheDocument();
+  const input = screen.getByRole("textbox", { name: "Type a message" });
+  fireEvent.change(input, { target: { value: "My reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(window.alert).toHaveBeenCalledWith("Reply unavailable"));
+  expect(input).toHaveValue("My reply");
+  replySuccess = true;
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(input).toHaveValue(""));
+  emit(socket, { type: "message", ...chatMessage("reply", "My reply", "delivered", {
+    replyTo: incoming.id, reply: { sender: "bob", text: "Incoming original" },
+  }) });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toContain("Incoming original");
+  emit(socket, { type: "message_edited", id: incoming.id, text: "Updated incoming", editedAt: incoming.time });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toContain("Updated incoming");
+  emit(socket, { type: "delete", id: incoming.id });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toBe("Original message unavailable");
+  fireEvent.click(options(own.id));
+  fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+  const edit = screen.getByRole("textbox", { name: "Edited message" });
+  expect(edit).toHaveValue("Own original");
+  fireEvent.change(edit, { target: { value: "Changed own message" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(edited).toBe(true));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit message" })).not.toBeInTheDocument());
+  emit(socket, { type: "message_edited", id: own.id, text: "Changed own message", editedAt: own.time });
+  const bubble = document.querySelector('[data-message-id="own"]');
+  expect(bubble).toHaveTextContent("Changed own message");
+  expect(bubble).toHaveTextContent("Edited");
+  expect(bubble.querySelector('[aria-label="Seen"]')).toBeInTheDocument();
+});
