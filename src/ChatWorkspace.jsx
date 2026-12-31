@@ -11,6 +11,8 @@ const paths = {
   shield: <><path d="M12 3 5 6v5c0 4.5 3 7.5 7 10 4-2.5 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></>,
   lock: <><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></>,
   logout: <><path d="M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h6m3-12 4 4-4 4m-5-4h9"/></>,
+  reply: <><path d="m9 10-5 5 5 5M4 15h9a6 6 0 0 0 6-6V5"/></>,
+  edit: <><path d="m14 5 5 5M4 20l4-1 12-12-4-4L4 15Z"/></>,
   trash: <><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/></>,
   check: <path d="m5 12 4 4 10-10"/>,
   checks: <><path d="m2 12 4 4L16 6M12 16 22 6"/></>,
@@ -78,12 +80,13 @@ export default function ChatWorkspace({
   username, contacts, messages, onlineUsers, connectionState, activeChat, history, onLoadOlder,
   deletedUsers, typingUser, text, onText, onSend, onSelect, onBack,
   showSettings, onToggleSettings, onCloseSettings, onAccountAction, authBusy,
-  menu, onMenu, onDelete, children,
+  menu, onMenu, onDelete, messageActions, replyId, replyBusy, onReply, onCancelReply, onEdit, children,
 }) {
   const [theme, setTheme] = useState(readTheme);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const searchRef = useRef(null);
+  const composerRef = useRef(null);
   const historyRef = useRef(null);
   const shouldFollow = useRef(true);
   const prependAnchor = useRef(null);
@@ -130,6 +133,7 @@ export default function ChatWorkspace({
   const visibleMessages = conversationIndex.get(activeChat)?.messages || [];
   const activeHistory = history.get(activeChat);
   const activeName = deletedUsers.includes(activeChat) ? "Deleted Account" : activeChat;
+  const replyTarget = replyId && visibleMessages.find(message => message.id === replyId && !message.deleted);
   const selectedMenuMessage = menu && visibleMessages.find(message => message.id === menu.msg.id);
 
   useEffect(() => {
@@ -311,8 +315,12 @@ export default function ChatWorkspace({
                 <div className={`nt-message-row ${outgoing ? "nt-message-outgoing" : "nt-message-incoming"}${sameGroup ? " nt-message-grouped" : ""}`}>
                   {!outgoing && <div className="nt-message-avatar">{!sameGroup && <Avatar name={msg.sender} size="tiny"/>}</div>}
                   <div className="chat-bubble" onContextMenu={event => openOptions(event, msg, true)}>
+                    {!msg.deleted && msg.replyTo && <div className="nt-reply-quote">
+                      {msg.reply ? <><strong>{msg.reply.sender === username ? "You" : msg.reply.sender}</strong><span>{msg.reply.text}</span></>
+                        : <span>Original message unavailable</span>}
+                    </div>}
                     <div className={`nt-message-text${msg.deleted ? " nt-message-deleted" : ""}`}>{msg.deleted ? "This message was deleted" : msg.text || msg.content}</div>
-                    <div className="nt-message-meta"><time dateTime={msg.time}>{timeLabel(msg.time)}</time>{outgoing && <Receipt status={msg.status}/>}</div>
+                    <div className="nt-message-meta">{!msg.deleted && msg.editedAt && <span title={`Edited ${timeLabel(msg.editedAt)}`}>Edited</span>}<time dateTime={msg.time}>{timeLabel(msg.time)}</time>{outgoing && <Receipt status={msg.status}/>}</div>
                     <button type="button" className="nt-message-options nt-icon-button" aria-label="Message options"
                       aria-expanded={!!menu && menu.msg.id === msg.id} onClick={event => openOptions(event, msg)}><ChatIcon name="more" size={16}/></button>
                   </div>
@@ -324,11 +332,16 @@ export default function ChatWorkspace({
         {typingUser && typingUser === activeChat && <p className="nt-typing" aria-live="polite">{typingUser} is typing…</p>}
         <form className="chat-composer" onSubmit={event => { event.preventDefault(); shouldFollow.current = true; onSend(); }}>
           {activeChat && !connected && <p className="nt-draft-notice">Your draft will be kept while the connection recovers.</p>}
+          {replyId && <div className="nt-reply-draft">
+            <div><strong>{replyTarget ? `Replying to ${replyTarget.sender === username ? "yourself" : replyTarget.sender}` : "Original message unavailable"}</strong>
+              <span>{replyTarget ? replyTarget.text || replyTarget.content : "Cancel the reply or load the original message again."}</span></div>
+            <button type="button" className="nt-icon-button" aria-label="Cancel reply" disabled={replyBusy} onClick={onCancelReply}><ChatIcon name="close" size={18}/></button>
+          </div>}
           <div className="nt-composer-input">
-            <input value={text} onChange={event => onText(event.target.value)} disabled={!activeChat}
+            <input ref={composerRef} value={text} onChange={event => onText(event.target.value)} disabled={!activeChat || replyBusy}
               placeholder="Type a message" aria-label="Type a message" autoComplete="off"
               onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); shouldFollow.current = true; onSend(); } }}/>
-            <button type="submit" className="nt-send" aria-label="Send message" disabled={!activeChat || !connected || !text.trim()}>
+            <button type="submit" className="nt-send" aria-label="Send message" disabled={!activeChat || !connected || !text.trim() || replyBusy || (!!replyId && (!replyTarget || !messageActions))}>
               <ChatIcon name="send" size={20}/>
             </button>
           </div>
@@ -336,8 +349,16 @@ export default function ChatWorkspace({
       </main>
 
       {selectedMenuMessage && <div ref={messageMenuRef} className="nt-message-menu"
-        style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 208)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 112)) }}
+        style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 208)), top: Math.max(8, Math.min(menu.y, window.innerHeight - (messageActions ? 208 : 112))) }}
         aria-label="Message actions" onClick={event => event.stopPropagation()}>
+        {messageActions && !selectedMenuMessage.deleted && <>
+          <button type="button" disabled={!connected || replyBusy} onClick={() => { onReply(selectedMenuMessage); composerRef.current?.focus(); }}>
+            <ChatIcon name="reply" size={17}/>Reply
+          </button>
+          {selectedMenuMessage.sender === username && <button type="button" disabled={!connected} onClick={() => onEdit(selectedMenuMessage)}>
+            <ChatIcon name="edit" size={17}/>Edit message
+          </button>}
+        </>}
         <button type="button" onClick={() => { onDelete("delete_for_me", selectedMenuMessage); messageTriggerRef.current?.focus(); }}>
           <ChatIcon name="trash" size={17}/>Delete for me
         </button>
@@ -349,4 +370,5 @@ export default function ChatWorkspace({
     </div>
   );
 }
+
 

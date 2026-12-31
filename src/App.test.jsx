@@ -518,3 +518,61 @@ test("paged history skips full HTTP history, preserves total unread and merges o
   emit(socket, response);
   expect(screen.queryByText("Older note")).not.toBeInTheDocument();
 });
+
+
+test("reply and edit respect original ownership, confirmations, and quote invalidation", async () => {
+  const socket = await openWorkspace();
+  const own = chatMessage("own", "Own original", "seen");
+  const incoming = chatMessage("incoming", "Incoming original", "seen", { sender: "bob", receiver: "alice" });
+  emit(socket, { type: "chat_snapshot", users: ["alice", "bob"], messages: [own, incoming], messageActions: true });
+  const fallback = fetch.getMockImplementation();
+  let replySuccess = false, edited = false;
+  fetch.mockImplementation(async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === "/send") {
+      expect(JSON.parse(options.body)).toEqual({ receiver: "bob", text: "My reply", replyTo: incoming.id });
+      return replySuccess ? result(201, { id: "reply" }) : result(400, { error: "Reply unavailable" });
+    }
+    if (path === "/messages/edit") {
+      expect(JSON.parse(options.body)).toEqual({ id: own.id, text: "Changed own message" });
+      edited = true;
+      return result(204);
+    }
+    return fallback(url, options);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Chat with bob" }));
+  const options = id => document.querySelector(`[data-message-id="${id}"] .nt-message-options`);
+  fireEvent.click(options(incoming.id));
+  expect(screen.queryByRole("button", { name: "Edit message" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  expect(screen.getByText("Replying to bob")).toBeInTheDocument();
+  const input = screen.getByRole("textbox", { name: "Type a message" });
+  fireEvent.change(input, { target: { value: "My reply" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(window.alert).toHaveBeenCalledWith("Reply unavailable"));
+  expect(input).toHaveValue("My reply");
+  replySuccess = true;
+  fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(input).toHaveValue(""));
+  emit(socket, { type: "message", ...chatMessage("reply", "My reply", "delivered", {
+    replyTo: incoming.id, reply: { sender: "bob", text: "Incoming original" },
+  }) });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toContain("Incoming original");
+  emit(socket, { type: "message_edited", id: incoming.id, text: "Updated incoming", editedAt: incoming.time });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toContain("Updated incoming");
+  emit(socket, { type: "delete", id: incoming.id });
+  expect(document.querySelector('[data-message-id="reply"] .nt-reply-quote').textContent).toBe("Original message unavailable");
+  fireEvent.click(options(own.id));
+  fireEvent.click(screen.getByRole("button", { name: "Edit message" }));
+  const edit = screen.getByRole("textbox", { name: "Edited message" });
+  expect(edit).toHaveValue("Own original");
+  fireEvent.change(edit, { target: { value: "Changed own message" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(edited).toBe(true));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit message" })).not.toBeInTheDocument());
+  emit(socket, { type: "message_edited", id: own.id, text: "Changed own message", editedAt: own.time });
+  const bubble = document.querySelector('[data-message-id="own"]');
+  expect(bubble).toHaveTextContent("Changed own message");
+  expect(bubble).toHaveTextContent("Edited");
+  expect(bubble.querySelector('[aria-label="Seen"]')).toBeInTheDocument();
+});

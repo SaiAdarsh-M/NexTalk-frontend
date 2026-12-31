@@ -368,3 +368,21 @@
 .nt-history-page button { background: var(--nt-surface); color: var(--nt-ink); border: 1px solid var(--nt-line); border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 13px; cursor: pointer; }
 .nt-history-page button:disabled { opacity: .6; cursor: default; }
 .nt-history-page p { color: var(--nt-muted); font-size: 12px; margin: 0; }
+
+
+/* Reply previews adapt to both themes, including narrow touch layouts. */
+.nt-reply-quote { border-left: 3px solid currentColor; background: rgba(128,128,128,.15); border-radius: 5px; padding: 6px 9px; margin: 1px 0 6px; min-width: 0; font-size: 12px; }
+.nt-reply-quote strong, .nt-reply-quote span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.nt-reply-quote strong { font-size: 11px; margin-bottom: 2px; }
+.nt-reply-draft { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; padding: 8px 10px; border-left: 3px solid var(--nt-accent); border-radius: 6px; background: var(--nt-surface); color: var(--nt-ink); }
+.nt-reply-draft > div { flex: 1; min-width: 0; }
+.nt-reply-draft strong, .nt-reply-draft span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.nt-reply-draft span { margin-top: 3px; color: var(--nt-muted); }
+.nt-message-menu { max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); overflow-y: auto; }
+.nt-dialog textarea { width: 100%; max-width: 100%; resize: vertical; min-height: 84px; padding: 10px 12px; border: 1px solid var(--nt-line); border-radius: 8px; background: var(--nt-bg); color: var(--nt-ink); }
+
+@media (max-width: 720px) {
+  .nt-composer-input input, .nt-dialog textarea { font-size: 16px; }
+  .nt-reply-draft { margin-bottom: 6px; }
+  .nt-message-menu button { min-height: 44px; }
+}
